@@ -36,6 +36,12 @@ export class Scheduler {
     this.globalMax = globalMax;
     this.probeMax = Math.min(globalMax, probeMax);
     this.probeInterval = probeInterval;
+    this.startCaps = JSON.parse(process.env.PROVIDER_CONCURRENCY_OVERRIDES || "{}");
+    if (!this.startCaps || typeof this.startCaps !== "object" || Array.isArray(this.startCaps) ||
+        Object.entries(this.startCaps).some(([scope, cap]) =>
+          !/^[a-z][a-z0-9_]*(?::[A-Za-z0-9_.-]+)?$/.test(scope) ||
+          !Number.isInteger(cap) || cap < 1 || cap > this.probeMax))
+      throw Error("PROVIDER_CONCURRENCY_OVERRIDES 必须为供应商到有效并发数的映射");
     this.active = new Map();
     this.controls = new Map();
     this.loads = new Map();
@@ -48,14 +54,25 @@ export class Scheduler {
         continue;
       }
       this.controls.set(r.provider, new ConcurrencyWindow(
-        this.probeMax, probeInterval, clock(), JSON.parse(r.body),
+        this.probeMax, probeInterval, clock(), this.startControl(r.provider, JSON.parse(r.body)),
       ));
       this.save(r.provider);
     }
   }
+  startControl(scope, saved) {
+    const cap = this.startCaps[scope];
+    if (cap === undefined) return saved;
+    saved = saved || {};
+    const now = this.clock();
+    return {
+      ...saved, cap,
+      interval: saved.cooldown > now ? Math.max(saved.interval || 0, this.probeInterval) : this.probeInterval,
+      next: Math.max(now, saved.cooldown || 0),
+    };
+  }
   control(provider) {
     if (!this.controls.has(provider))
-      this.controls.set(provider, new ConcurrencyWindow(this.probeMax, this.probeInterval, this.clock()));
+      this.controls.set(provider, new ConcurrencyWindow(this.probeMax, this.probeInterval, this.clock(), this.startControl(provider)));
     return this.controls.get(provider);
   }
   save(provider) {
@@ -353,7 +370,7 @@ export class Scheduler {
           this.save(scope);
         }
         this.s.run(
-          "UPDATE items SET next=0 WHERE job=? AND state IN ('queued','waiting')", id,
+          "UPDATE items SET next=0 WHERE job=? AND state IN ('queued','waiting') AND next<>0", id,
         );
         for (const item of authItems) {
           this.s.run(

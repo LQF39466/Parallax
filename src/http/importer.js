@@ -1,7 +1,10 @@
 import { readJSON } from "./util.js";
 
 const CHUNK_ROWS = 250;
-const MAX_JSONL_BYTES = 512 * 1024 * 1024;
+const DEFAULT_MAX_JSONL_BYTES = 512 * 1024 * 1024;
+const MAX_JSONL_BYTES = Number(process.env.LLM_MAX_JSONL_BYTES ?? DEFAULT_MAX_JSONL_BYTES);
+if (!Number.isSafeInteger(MAX_JSONL_BYTES) || MAX_JSONL_BYTES < 1 || MAX_JSONL_BYTES > 8 * 1024 ** 3)
+  throw Error("LLM_MAX_JSONL_BYTES must be a positive integer no greater than 8 GiB");
 const MAX_JSON_BYTES = 16 * 1024 * 1024;
 const MAX_LINE = 2_000_000;
 
@@ -39,7 +42,7 @@ async function importJSONL(req, store, state) {
 
   for await (const chunk of req) {
     bytes += chunk.length;
-    if (bytes > MAX_JSONL_BYTES) throw Error("Job 超过 512MB");
+    if (bytes > MAX_JSONL_BYTES) throw Error(`Job 超过 ${MAX_JSONL_BYTES / 1024 / 1024}MB`);
     pending += decoder.decode(chunk, { stream: true });
     let index;
     while ((index = pending.indexOf("\n")) >= 0) {
