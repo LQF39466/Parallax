@@ -15,7 +15,7 @@ export function timeoutError(message) {
 }
 
 // One capture and abort signal per upstream attempt, including the non-streaming protocol.
-export function requestTransport(c, p, extra, signal) {
+export function requestTransport(c, p, extra, signal, send = httpFetch) {
   const timing = { ...defaults, ...c.timeout };
   const controller = new AbortController();
   const signals = [controller.signal];
@@ -70,7 +70,7 @@ export function requestTransport(c, p, extra, signal) {
           for (const part of item.content ?? []) appendLogprobs(capture.logprobs.content, part.logprobs);
       }
     }
-    capture.requestId ||= obj.id || obj.response?.id || obj.message?.id || null;
+    capture.requestId ||= obj.id || obj.responseId || obj.response?.id || obj.message?.id || null;
     const blockReason = obj.promptFeedback?.blockReason;
     if (["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "IMAGE_SAFETY"].includes(blockReason))
       capture.contentFilter = { reason: blockReason };
@@ -118,7 +118,7 @@ export function requestTransport(c, p, extra, signal) {
         ...extra.generationConfig,
       };
     touch();
-    const response = await httpFetch(url, {
+    const response = await send(url, {
       ...init, body: JSON.stringify(body), signal: combined, dispatcher,
     });
     capture.requestId =

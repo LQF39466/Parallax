@@ -13,7 +13,7 @@
 ## 核心特性
 
 - **耐摔耐重启**：每完成一条立刻落盘；`Ctrl+C` 或意外重启后自动接着跑（手动暂停的任务保持暂停）。
-- **多平台同一套写法**：内置 `openai`、`anthropic`、`google`、`deepseek`、`mimo`、`bailian`、`opencode`，也可在 `.env` 配自定义或本地服务（`LLM_LOCAL_BASE_URL`），统一支持 `thinking` 开关与可选 `logprobs`。
+- **多平台同一套写法**：内置 `openai`、`anthropic`、`google_ai_studio`、`google`、`deepseek`、`mimo`、`bailian`、`opencode`，也可在 `.env` 配自定义或本地服务（`LLM_LOCAL_BASE_URL`），统一支持 `thinking` 开关与可选 `logprobs`。
 - **大批量与横向对比**：单 Job 支持最多 **10 万条、1000 批次（`batches`）**；支持多轮 `messages`、图片（Base64 或 HTTPS）、System One 决策（`jev-1.13` / `gemini-decision-1`）及流式 JSONL 上传。
 - **防手抖重复扣费**：可选 `submissionKey`（Python 里为 `submission_key`）。提交断网不确定是否成功时，拿同一个 key 再发一次会直接返回原 Job ID，绝不重跑两遍。
 - **本地控制台收尾**：网页端可看总览、「需要关注」清单、各平台实时并发/冷却状态、Token 与厂商**实际返回**的费用（不瞎估算），支持单条或跨页批量改配、重试、跳过、标记拒答和导出 JSONL。（*提交任务请走 Python 或 HTTP，网页只负责盯和修。*）
@@ -77,7 +77,7 @@ curl --fail-with-body http://127.0.0.1:3210/api/jobs \
 }
 ```
 
-- **内置 `provider`**：`openai`、`anthropic`、`google`、`deepseek`、`mimo`、`bailian`、`opencode`。连本地/兼容服务（如 vLLM、Ollama）只需在 `.env` 加 `LLM_LOCAL_BASE_URL=http://127.0.0.1:8000/v1`（有鉴权再配 `LLM_LOCAL_API_KEY`），配置里写 `"provider": "local"`，并发独立计数。
+- **内置 `provider`**：`openai`、`anthropic`、`google_ai_studio`、`google`、`deepseek`、`mimo`、`bailian`、`opencode`。连本地/兼容服务（如 vLLM、Ollama）只需在 `.env` 加 `LLM_LOCAL_BASE_URL=http://127.0.0.1:8000/v1`（有鉴权再配 `LLM_LOCAL_API_KEY`），配置里写 `"provider": "local"`，并发独立计数。
 - **`thinking`**：`"off"` 关闭思考，或设为 `minimal / low / medium / high / xhigh / max`；省略则用平台默认。遇到不支持的档位会在预检直接拦截，绝不偷偷降级。
 - **`stream: false`**：仅返回整包 JSON 的非流式模型使用（默认流式）。
 - **`logprobs: true`**：可选配 `topLogprobs`，在支持的 OpenAI / Chat / Responses 模型上采集逐 Token 概率。
@@ -92,7 +92,48 @@ Python 用 `client.wait(job_id)` + `client.results(job_id)`；或在网页控制
 
 ---
 
-## 并发与重试机制
+## Google AI Studio 和原生 Batch
+
+把 AI Studio 对应项目的密钥填入服务端 `.env` 的 `GEMINI_API_KEY`，重启服务。使用 `provider: "google_ai_studio"` 直连 Gemini Developer API，按 `GOOGLE_AI_STUDIO_API_KEY`、`GEMINI_API_KEY`、`GOOGLE_API_KEY` 的顺序取首个非空值。原来的 `google` 优先取 `GOOGLE_API_KEY`，其次取 `GEMINI_API_KEY`。有多个项目时建议显式配置专用密钥，并在 AI Studio 账单中核对赠金适用范围。密钥只放在服务端。
+
+在每组 `config` 里设置 `"execution":"batch"` 即可启用，省略时保持实时请求。一个 Job 的 `batches` 仍表示本地配置分组，两种执行方式可混用。控制台的「修改配置」也能切换执行方式。
+
+```python
+from python_client import LLMJobs
+
+client = LLMJobs()
+job_id = client.submit(
+    submission_key="studio-score-demo-v1", start_paused=True,
+    config={"provider": "google_ai_studio", "model": "gemini-helium",
+            "execution": "batch", "batchSize": 250, "maxOutputTokens": 128},
+    queries=[{"id": "q1", "messages": [
+        {"role": "user", "content": "3 + 5 等于多少？"},
+        {"role": "assistant", "content": "8"},
+        {"role": "user", "content": "估计上条回答得满分的概率。仅输出 0 到 1 的数字。"}
+    ]}],
+)
+print(client.status(job_id))
+```
+
+示例先暂停，核对模型、项目和成本后在控制台恢复。已有回答可以直接放在 `assistant` 消息中。新回答需先完成第一轮，按 `query_id` 配对，取成功且未被过滤的 `result.partial` 组装第二轮。每条请求独立，不能在同一个远端分片内引用尚未返回的结果。另见[暂停的 JSON 示例](examples/studio-batch.json)。
+
+| provider | 原生批处理 | 注意事项 |
+|---|---|---|
+| `google_ai_studio`、`google` | [Gemini Batch](https://ai.google.dev/gemini-api/docs/batch-api) | 内联 `batchGenerateContent`，模型 ID 省略 `models/` |
+| `openai` | [Files + Batches](https://developers.openai.com/api/docs/guides/batch) | 默认 Responses，也可指定 `protocol: "chat"` |
+| `anthropic` | [Message Batches](https://platform.claude.com/docs/en/build-with-claude/batch-processing) | Messages，建议指定输出上限 |
+| `opencode` | [Console Batch](https://opencode.ai/docs/console/api/batches/) | 支持有 Batch 价格的付费模型。使用 Messages、Responses 或 Chat，Gemini 默认 Chat。System One 不支持 |
+| `bailian` | [百炼批量推理](https://help.aliyun.com/zh/model-studio/batch-inference) | 使用 OpenAI 兼容地址和 Chat |
+| `mimo` | [小米批量推理](https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/text-generation/batch-api) | 使用按量密钥，须填 `MIMO_BATCH_BASE_URL`，包含区域和 `/v1` |
+| `deepseek`、自定义服务 | 默认关闭 | 确认服务实际提供兼容的 Files + Batches API 后，显式设置 `DEEPSEEK_BATCH_BASE_URL` 或 `LLM_<NAME>_BATCH_BASE_URL`，使用对应服务的密钥。请勿将官方密钥转发给第三方 |
+
+- 原生批处理只做本地预检，无实时试跑、无自动切回实时。平台最终判断模型和参数是否可用。禁用 `stream: true`，媒体优先用内嵌数据。建议先用小批次验证。生成参数、结果解析、内容过滤、用量及 JSONL 导出沿用实时接口，费用仅统计平台明确返回的数值。
+- 分片按配置独立提交，`batchSize` 可取 1–5000，Google 默认 250，其余默认 1000。每片请求内容最多约 12 MB，每个 provider 同时最多 8 个未结束分片。长输出、长推理或 logprobs 可调小分片。单次 HTTP 调用的 `timeout.totalMs` 默认为 5 分钟，远端排队可跨进程重启。
+- `GET /api/jobs/:id` 的 `nativeBatches` 列出本地分片 `id`、`remote_id`、`phase`、平台 `status`、错误和可能的 OpenCode 整批美元费用。导出记录 `attemptHistory[].id` 对应平台的 `custom_id` 或 Google 的 `metadata.key`。每分钟自动查询，查询失败后 5 分钟重试。成功条目保留，缺失或失败条目挂起供单独处理。
+- 暂停阻止新提交，已提交的分片继续运行并回收。用控制台或 `client.native_batch(job_id, batch_id, action)` 操作指定本地分片。`poll` 请求立即查询，`cancel` 暂停该 Job 的新提交并请求取消这一片，已执行部分仍可能计费。
+- 提交结果不确定时，`uncertain` 阻止自动重发。在平台核对后用 `action="attach", remote_id="..."` 关联已有任务，再恢复 Job。仅在确认无需回收时使用 `abandon`，随后人工重试仍可能重复计费。HTTP 等价操作为 `POST /api/jobs/:id/native-batches/:batch`，请求体形如 `{"action":"attach","remoteId":"..."}`。
+
+## 实时请求的并发与重试机制
 
 把下面三步装进脑子，你就知道它在后台「是真卡了，还是在礼貌地踩刹车」。
 

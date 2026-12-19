@@ -231,6 +231,13 @@
               <span>Temperature</span>
               <input id="item-cfg-temp" class="input sm num-input" type="number" min="0" step="0.1" placeholder="默认" />
             </label>
+            <label class="qfield">
+              <span>执行方式</span>
+              <select id="item-cfg-mode" class="select sm">
+                <option value="online">实时</option>
+                <option value="batch">原生 Batch</option>
+              </select>
+            </label>
           </div>
           <label class="field">
             <span>配置 JSON</span>
@@ -299,6 +306,13 @@
           <label class="qfield">
             <span>Temperature</span>
             <input id="batch-cfg-temp" class="input sm num-input" type="number" min="0" step="0.1" placeholder="默认" />
+          </label>
+          <label class="qfield">
+            <span>执行方式</span>
+            <select id="batch-cfg-mode" class="select sm">
+              <option value="online">实时</option>
+              <option value="batch">原生 Batch</option>
+            </select>
           </label>
         </div>
         <label class="field">

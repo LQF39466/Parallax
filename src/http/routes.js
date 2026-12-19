@@ -15,6 +15,9 @@ const ITEM_COLUMNS = `i.id,i.query_id,i.state,i.attempts,i.interruptions,i.free_
   json_extract(i.result,'$.cost') AS cost,
   json_extract(i.result,'$.currency') AS currency,
   (SELECT a.ended - a.started FROM attempts a WHERE a.item=i.id AND a.ended IS NOT NULL ORDER BY a.started DESC, a.rowid DESC LIMIT 1) AS durationMs`;
+const ATTEMPT_COLUMNS = `SELECT a.*,n.batch AS native_batch,b.remote_id FROM attempts a
+  LEFT JOIN native_items n ON n.attempt=a.id LEFT JOIN native_batches b ON b.id=n.batch
+  WHERE a.item=? ORDER BY a.started,a.rowid`;
 const PAGE_SIZE = 100;
 const parseJSON = (s) => JSON.parse(s);
 const escapeLike = (s) => s.replace(/[\\%_]/g, "\\$&");
@@ -94,6 +97,13 @@ export function buildRoutes({ store, scheduler }) {
   add("GET", "/api/jobs/:id", ({ res, params }) => {
     requireJob(params.id);
     sendJSON(res, 200, store.summary(params.id));
+  });
+
+  add("POST", "/api/jobs/:id/native-batches/:batch", async ({ req, res, params }) => {
+    requireJob(params.id);
+    noFault("存储故障：停止处置任务");
+    scheduler.batches.action(params.id, params.batch, await readJSON(req));
+    sendJSON(res, 200, { ok: true });
   });
 
   add("DELETE", "/api/jobs/:id", ({ res, params }) => {
@@ -183,7 +193,7 @@ export function buildRoutes({ store, scheduler }) {
           config_body: undefined,
           result: row.result ? parseJSON(row.result) : null,
           attemptHistory: store.all(
-            "SELECT * FROM attempts WHERE item=? ORDER BY started",
+            ATTEMPT_COLUMNS,
             row.id,
           ),
         };
@@ -205,7 +215,7 @@ export function buildRoutes({ store, scheduler }) {
       ...row,
       batch: cfg?.batch || null,
       configBody: parseJSON(cfg.body),
-      attemptHistory: store.all("SELECT * FROM attempts WHERE item=? ORDER BY started, rowid", id),
+      attemptHistory: store.all(ATTEMPT_COLUMNS, id),
       actions: store.all("SELECT * FROM actions WHERE item=? ORDER BY time, id", id),
     });
   });

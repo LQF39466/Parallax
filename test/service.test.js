@@ -526,11 +526,12 @@ test("gateway and direct Anthropic and Google paths, authentication, streams and
     for (const [provider, model, pathPrefix, keyHeader] of [
       ["anthropic", "claude-test", "/v1/messages", "x-api-key"],
       ["google", "gemini-test", "/v1beta/models/", "x-goog-api-key"],
+      ["google_ai_studio", "gemini-test", "/v1beta/models/", "x-goog-api-key"],
     ]) {
       const prefix = provider.toUpperCase();
       for (const [name, value] of Object.entries({
         [prefix + "_API_KEY"]: "direct-fixture",
-        [prefix + "_BASE_URL"]: process.env.OPENCODE_BASE_URL + (provider === "google" ? "/v1beta" : "/v1"),
+        [prefix + "_BASE_URL"]: process.env.OPENCODE_BASE_URL + (provider.startsWith("google") ? "/v1beta" : "/v1"),
       })) {
         const old = process.env[name];
         t.after(() => { if (old === undefined) delete process.env[name]; else process.env[name] = old; });

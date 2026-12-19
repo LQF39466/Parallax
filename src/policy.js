@@ -1,4 +1,4 @@
-import { endpoint } from "./endpoints.js";
+import { batchEndpoint, endpoint } from "./endpoints.js";
 export { usesSystemOne } from "./endpoints.js";
 
 export const defaults = {
@@ -8,6 +8,8 @@ export const defaults = {
 };
 const allowed = new Set([
   "provider",
+  "execution",
+  "batchSize",
   "model",
   "protocol",
   "stream",
@@ -67,6 +69,15 @@ export function validateConfig(c) {
     if (!allowed.has(key)) throw Error(`未知配置参数: ${key}`);
   if (typeof c.model !== "string" || !c.model.trim()) throw Error("model 必填");
   const { protocol } = endpoint(c);
+  if (c.execution !== undefined && !["online", "batch"].includes(c.execution))
+    throw Error("execution 必须是 online 或 batch");
+  if (c.execution === "batch") {
+    batchEndpoint(c);
+    if (c.stream === true) throw Error("原生 Batch 不支持 stream: true");
+    if (c.batchSize !== undefined &&
+        (!Number.isInteger(c.batchSize) || c.batchSize < 1 || c.batchSize > 5000))
+      throw Error("batchSize 必须是 1–5000 的整数");
+  } else if (c.batchSize !== undefined) throw Error("batchSize 仅用于原生 Batch");
   if (c.stream !== undefined && typeof c.stream !== "boolean") throw Error("stream 必须是 boolean");
   if (protocol === "systemone") {
     for (const key of Object.keys(c))

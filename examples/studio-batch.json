@@ -1,0 +1,31 @@
+{
+  "name": "AI Studio · 追加评分示例",
+  "submissionKey": "studio-batch-example-v1",
+  "startPaused": true,
+  "config": {
+    "provider": "google_ai_studio",
+    "model": "gemini-helium",
+    "execution": "batch",
+    "batchSize": 250,
+    "maxOutputTokens": 128
+  },
+  "queries": [
+    {
+      "id": "q1",
+      "messages": [
+        {
+          "role": "user",
+          "content": "3 + 5 等于多少？"
+        },
+        {
+          "role": "assistant",
+          "content": "8"
+        },
+        {
+          "role": "user",
+          "content": "估计上条回答得满分的概率。仅输出 0 到 1 的数字。"
+        }
+      ]
+    }
+  ]
+}

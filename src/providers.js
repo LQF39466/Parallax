@@ -4,15 +4,27 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { requestTransport, timeoutError } from "./request-transport.js";
-import { endpoint, keyVariable } from "./endpoints.js";
+import { endpoint, keyVariables } from "./endpoints.js";
 import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { normalizeThinking, validateConfig } from "./policy.js";
 const credentialSecrets = new Set();
+export function credential(provider, optional = false) {
+  const names = keyVariables(provider);
+  const key = names.map(name => process.env[name]?.trim()).find(Boolean);
+  if (!key && !optional)
+    throw Object.assign(Error(names.join(" / ") + " 未配置；请补充 .env 后点击恢复或重试"), {
+      kind: "auth", code: "MISSING_API_KEY",
+    });
+  if (key) credentialSecrets.add(key);
+  return key;
+}
+
 export function refreshCredentials(provider, envPath = ".env") {
-  const name = keyVariable(provider);
   try {
-    const value = parseEnv(readFileSync(envPath, "utf8"))[name]?.trim();
+    const env = parseEnv(readFileSync(envPath, "utf8"));
+    const name = keyVariables(provider).find(k => env[k]?.trim());
+    const value = name && env[name].trim();
     // Explicit recovery adopts a newly supplied key without changing other settings.
     if (value) {
       if (process.env[name]?.trim()) credentialSecrets.add(process.env[name].trim());
@@ -22,7 +34,7 @@ export function refreshCredentials(provider, envPath = ".env") {
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
-  return Boolean(process.env[name]?.trim());
+  return Boolean(credential(provider, true));
 }
 export function protocol(c) {
   return endpoint(c).protocol;
@@ -114,7 +126,9 @@ function languageModel(c, protocol, settings) {
   }
 }
 
-export async function invoke(c, q, { signal } = {}) {
+export async function invoke(c, q, { signal, localFetch } = {}) {
+  if (c.execution === "batch" && !localFetch)
+    throw parameterError("原生 Batch 禁止通过实时接口请求");
   const { protocol: p, baseURL, custom } = endpoint(c);
   const extra = bodyOptions(c, p);
   if (p === "systemone") {
@@ -124,14 +138,8 @@ export async function invoke(c, q, { signal } = {}) {
   }
   if (c.logprobs === true && !["chat", "responses"].includes(p))
     throw parameterError(`当前 ${p} 协议不支持统一 logprobs`);
-  const keyName = keyVariable(c.provider);
-  const key = process.env[keyName]?.trim();
-  if (!key && !(custom && p === "chat"))
-    throw Object.assign(Error(`${keyName} 未配置；请补充 .env 后点击恢复或重试`), {
-      kind: "auth", code: "MISSING_API_KEY",
-    });
-  if (key) credentialSecrets.add(key);
-  const transport = requestTransport(c, p, extra, signal);
+  const key = localFetch ? "local-codec" : credential(c.provider, custom && p === "chat");
+  const transport = requestTransport(c, p, extra, signal, localFetch);
   const { capture, signal: combined } = transport;
   try {
     if (p === "systemone") {
@@ -187,6 +195,11 @@ export async function invoke(c, q, { signal } = {}) {
       model, ...options,
       ...(q.messages ? { messages: q.messages } : { prompt: q.prompt }),
       maxRetries: 0, abortSignal: combined,
+      // Batch serialization must not make hidden media downloads or change data on replay.
+      ...(localFetch && { allowSystemInMessages: true, experimental_download: async urls => urls.map(({ isUrlSupportedByModel }) => {
+        if (!isUrlSupportedByModel) throw parameterError("该模型的 Batch 媒体输入请使用内嵌数据");
+        return null;
+      }) }),
     };
     let result, finish;
     if (c.stream === false) {

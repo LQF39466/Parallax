@@ -13,7 +13,10 @@ const LABELS = {
   skipped: "跳过",
   importing: "导入中",
   failed: "失败",
-  uncertain: "中断未知",
+  uncertain: "提交状态未知",
+  creating: "正在提交",
+  pending: "已提交",
+  done: "已回收",
 };
 const ERR_KINDS = {
   auth: "认证/密钥",
@@ -825,6 +828,45 @@ function configChips(cfg) {
   return chips.map((c) => h("span", { class: "tag" }, c));
 }
 
+function nativeBatchCell(job, cfg) {
+  const remotes = (job.nativeBatches || []).filter(b => b.config === cfg.id);
+  const open = remotes.filter(b => ["pending", "creating", "uncertain"].includes(b.phase));
+  const actionButton = (b, action, text) => h("button", {
+    class: "btn sm", type: "button", onclick: guard(async () => {
+      const body = { action };
+      if (action === "cancel" && !confirm("暂停这个 Job 的新提交，并请求取消此远端分片？其他在途分片继续执行，已执行部分仍可能计费。")) return;
+      if (action === "attach") {
+        body.remoteId = prompt("请在供应商控制台核对任务后，输入对应的远端 Batch ID")?.trim();
+        if (!body.remoteId) return;
+      }
+      if (action === "abandon" && !confirm("已在平台核对？放弃关联会停止回收该分片，保留条目供人工处理。远端可能仍然执行，重试可能重复计费。")) return;
+      await post("/api/jobs/" + job.id + "/native-batches/" + b.id, body);
+      toast("已记录操作，请等待状态更新");
+    }),
+  }, text);
+  const line = b => {
+    const pending = b.phase === "pending";
+    const recover = b.phase === "uncertain" || (pending && b.error);
+    const name = b.remote_id || "llm-req-" + b.id;
+    return h("div", { style: "margin-top:6px;max-width:310px;white-space:normal;overflow-wrap:anywhere" },
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "copy-pill", title: name, onclick: () => copyText(name) },
+          name.slice(0, 16) + (name.length > 16 ? "…" : "")),
+        h("span", { class: "mono" }, b.total + " 条 · " + (pending && b.cancel ? "取消中" : b.status || label(b.phase)))),
+      b.error && h("div", { class: "cool" }, b.error.message),
+      h("div", { class: "row", style: "margin-top:4px" },
+        pending && actionButton(b, "poll", "查询"),
+        pending && !b.cancel && actionButton(b, "cancel", "取消分片"),
+        recover && actionButton(b, "attach", "关联 ID"),
+        recover && actionButton(b, "abandon", "放弃关联")));
+  };
+  const history = remotes.filter(b => !open.includes(b));
+  return h("td", { style: "min-width:190px" },
+    h("div", { class: "muted" }, "原生 Batch · 在途 " + open.length + " / 共 " + remotes.length),
+    ...open.map(line),
+    history.length > 0 && h("details", {}, h("summary", {}, "历史分片"), ...history.map(line)));
+}
+
 function renderBatchesTable(j) {
   const batches = j.batches || [];
   const allControls = controls();
@@ -862,7 +904,7 @@ function renderBatchesTable(j) {
           { class: "batch-name" },
           h("b", {}, b.batch),
           b.checked
-            ? h("span", { class: "tag ok" }, "✓ 已预检")
+            ? h("span", { class: "tag ok" }, cfg.execution === "batch" ? "Batch · 已本地检查" : "✓ 已预检")
             : h("span", { class: "tag wait" }, "⏳ 待预检"),
         ),
         h(
@@ -892,7 +934,7 @@ function renderBatchesTable(j) {
           c.held ? h("span", { class: "tag bad" }, `${c.held} 挂起`) : null,
         ),
       ),
-      h(
+      cfg.execution === "batch" ? nativeBatchCell(j, b) : h(
         "td",
         { class: "conc" },
         h(
@@ -975,7 +1017,7 @@ function renderBatchesTable(j) {
             {},
             h("th", {}, "批次 / 模型配置"),
             h("th", {}, "批次进度"),
-            h("th", {}, "并发与限流"),
+            h("th", {}, "并发 / 远端批次"),
             h("th", { class: "num" }, "平均耗时"),
             h("th", { class: "num" }, "费用"),
             h("th", { class: "num" }, "Token (入 / 出)"),
@@ -1315,7 +1357,7 @@ async function refreshJob() {
 }
 
 // ───────── 快捷配置联动器（单条 & 批量共用） ─────────
-function bindConfigEditor({ jsonEl, modelEl, thinkingEl, maxEl, tempEl, presetContainer }) {
+function bindConfigEditor({ jsonEl, modelEl, modeEl, thinkingEl, maxEl, tempEl, presetContainer }) {
   const isSystemOneCfg = (cfg) =>
     cfg?.provider === "opencode" && (cfg?.protocol === "systemone" || SYSTEMONE_MODELS.has(cfg?.model));
 
@@ -1324,6 +1366,8 @@ function bindConfigEditor({ jsonEl, modelEl, thinkingEl, maxEl, tempEl, presetCo
     try { cfg = JSON.parse(jsonEl.value); } catch { return; }
     if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return;
     const sysOne = isSystemOneCfg(cfg);
+    modeEl.disabled = sysOne;
+    modeEl.value = cfg.execution || "online";
     thinkingEl.disabled = sysOne;
     maxEl.disabled = sysOne;
     tempEl.disabled = sysOne;
@@ -1350,6 +1394,15 @@ function bindConfigEditor({ jsonEl, modelEl, thinkingEl, maxEl, tempEl, presetCo
     syncToInputs();
   }
 
+  modeEl.onchange = () => applyPatch(c => {
+    if (modeEl.value === "batch") {
+      c.execution = "batch";
+      if (c.stream === true) delete c.stream;
+    } else {
+      delete c.execution;
+      delete c.batchSize;
+    }
+  });
   modelEl.oninput = () => applyPatch((c) => { c.model = modelEl.value.trim(); });
   thinkingEl.onchange = () =>
     applyPatch((c) => {
@@ -1381,6 +1434,7 @@ function bindConfigEditor({ jsonEl, modelEl, thinkingEl, maxEl, tempEl, presetCo
 const itemEditor = bindConfigEditor({
   jsonEl: $("config"),
   modelEl: $("item-cfg-model"),
+  modeEl: $("item-cfg-mode"),
   thinkingEl: $("item-cfg-thinking"),
   maxEl: $("item-cfg-max"),
   tempEl: $("item-cfg-temp"),
@@ -1390,6 +1444,7 @@ const itemEditor = bindConfigEditor({
 const batchEditor = bindConfigEditor({
   jsonEl: $("cfg-json"),
   modelEl: $("batch-cfg-model"),
+  modeEl: $("batch-cfg-mode"),
   thinkingEl: $("batch-cfg-thinking"),
   maxEl: $("batch-cfg-max"),
   tempEl: $("batch-cfg-temp"),

@@ -24,7 +24,7 @@ Operational specification for AI agents interacting with the local **LLM Jobs** 
    - **MUST NOT** retry an ambiguous or timed-out `POST /api/jobs` without a `submissionKey`.
    - If `POST /api/jobs` returns HTTP `400` containing `submissionKey 已存在，原 Job: <job_id>`, **MUST NOT** invent a random suffix to force a new job for the same workload—inspect and monitor `<job_id>` instead. Only change `submissionKey` when prompts or configs intentionally change.
 3. **Preflight cost check**:
-   - Sealing a job immediately dispatches **1 real paid API request per distinct config** during preflight. Verify `provider`, `model`, `thinking`, and item count before submitting large workloads.
+   - Online preflight sends **1 real paid API request per distinct config**. Native `execution: "batch"` validates locally and then submits whole shards. `startPaused: true` prevents dispatch until resumed. Verify `provider`, `model`, `thinking`, and item count before submitting large workloads.
 
 ---
 
@@ -48,7 +48,7 @@ Operational specification for AI agents interacting with the local **LLM Jobs** 
   - `query.id` must be 1–256 chars and unique within the job (auto-numbered `"1"`, `"2"`, ... only in single-config mode when omitted). Use `metadata` to carry source IDs/splits.
 
 ### Config Validation Traps (Immediate HTTP 400 or Preflight Block)
-- Unknown config keys are rejected. Allowed keys: `provider`, `model`, `protocol`, `stream`, `questions`, `temperature`, `topP`, `topK`, `maxOutputTokens`, `presencePenalty`, `frequencyPenalty`, `seed`, `stopSequences`, `logprobs`, `topLogprobs`, `thinking`, `providerOptions`, `extraBody`, `timeout`.
+- Unknown config keys are rejected. Allowed keys: `provider`, `model`, `execution`, `batchSize`, `protocol`, `stream`, `questions`, `temperature`, `topP`, `topK`, `maxOutputTokens`, `presencePenalty`, `frequencyPenalty`, `seed`, `stopSequences`, `logprobs`, `topLogprobs`, `thinking`, `providerOptions`, `extraBody`, `timeout`.
 - **Unified `thinking`**: Use `"off"` (NEVER `"none"`) or `"minimal" | "low" | "medium" | "high" | "xhigh" | "max"`; omit for provider default. Never mix unified `thinking` with native thinking fields in `extraBody`.
 - **`logprobs`**: Supported only on `chat` and `responses` protocols (`topLogprobs` integer `0..20`, max `5` for `bailian`, requires `logprobs: true`). Do not duplicate `logprobs`/`top_logprobs` in `extraBody` or `providerOptions.openai`.
 - **`extraBody`**: **MUST NOT** override reserved keys (`model`, `messages`, `input`, `contents`, `stream`, `stream_options`, `temperature`, `top_p`, `top_k`, `max_tokens`, `max_completion_tokens`, `max_output_tokens`, `seed`, `stop`, `presence_penalty`, `frequency_penalty`).
@@ -79,7 +79,7 @@ Record the returned `id` (`job_id`) immediately before starting monitoring.
 | `job.state` | Meaning | Agent Action |
 | --- | --- | --- |
 | `importing` | Upload/validation still finalizing | Wait briefly and re-check |
-| `preflight` | Running 1 real probe item per config | Continue monitoring |
+| `preflight` | Checking configs (paid for online, local for native Batch) | Continue monitoring |
 | `running` | Concurrent execution active | Continue monitoring until terminal or attention state |
 | `completed` | All items `succeeded` or `skipped` | Stop monitoring; proceed to export & verification |
 | `preflight_blocked` | A config probe hit a hard error (`held`) | Stop monitoring; inspect `job.error`, `errorGroups`, and `GET /api/jobs/:id/items?state=held`; report diagnosis to user |
@@ -92,6 +92,7 @@ Record the returned `id` (`job_id`) immediately before starting monitoring.
 
 ### Read-Only Diagnostics (Call Freely)
 - `GET /api/status` — global `active`, `globalMax`, `fatal`, and per-scope `controls`.
+- Native Batch uses `config.execution="batch"` and optional `batchSize`. See [native provider settings](README.en.md#google-ai-studio-and-native-batch). Inspect `nativeBatches` in status. Paused jobs still collect results from submitted shards. An uncertain submission must be reconciled against provider records before any retry.
 - `GET /api/jobs/:id` — job `state`, `counts`, `totals` (tokens/cost per provider), `batches`, `errorGroups` (grouped `held`/`waiting` errors with counts).
 - `GET /api/jobs/:id/items?state=held&after=0` — cursor-paginated items (`limit 100`; supports `state`, `batch`, `q`, `after=<last_id>`).
 - `GET /api/items/:id` — full item `input`, `configBody`, `error`, `attemptHistory`, and operator `actions`.

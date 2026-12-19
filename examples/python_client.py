@@ -45,14 +45,18 @@ class LLMJobs:
         finally:
             conn.close()
 
-    def submit(self, *, queries, config=None, batches=None, name=None, submission_key=None):
+    def submit(self, *, queries, config=None, batches=None, name=None, submission_key=None, start_paused=False):
         """Submit prompts or query records for one config, or tagged records for multiple batches."""
         if (config is None) == (batches is None):
             raise ValueError("Pass exactly one of config or batches")
         if isinstance(queries, (str, bytes, dict)):
             raise ValueError("Pass an iterable of queries, e.g. [prompt]")
+        if not isinstance(start_paused, bool):
+            raise ValueError("start_paused must be boolean")
         def chunks():
             header = {"config": config} if config is not None else {"batches": batches}
+            if start_paused:
+                header["startPaused"] = True
             if name is not None:
                 header["name"] = name
             if submission_key is not None:
@@ -78,6 +82,23 @@ class LLMJobs:
         conn = self._connection()
         try:
             conn.request("GET", "/api/jobs/" + quote(job_id, safe=""))
+            return self._json_response(conn.getresponse())
+        finally:
+            conn.close()
+
+    def native_batch(self, job_id, batch_id, action, *, remote_id=None):
+        """Control a nativeBatches entry by its local id. Cancel also pauses new submissions."""
+        if action not in ("poll", "cancel", "attach", "abandon"):
+            raise ValueError("Unknown native batch action")
+        payload = {"action": action}
+        if action == "attach":
+            if not remote_id:
+                raise ValueError("attach requires remote_id")
+            payload["remoteId"] = remote_id
+        conn = self._connection()
+        try:
+            path = "/api/jobs/" + quote(job_id, safe="") + "/native-batches/" + quote(batch_id, safe="")
+            conn.request("POST", path, json.dumps(payload), {"Content-Type": "application/json"})
             return self._json_response(conn.getresponse())
         finally:
             conn.close()

@@ -92,7 +92,18 @@ In Python, call `client.wait(job_id)` then iterate `client.results(job_id)`. In 
 
 ---
 
-## Concurrency & Retries
+## Google AI Studio and native Batch
+
+Set `GEMINI_API_KEY` in the server's `.env` and restart. The `google_ai_studio` provider connects to the Gemini Developer API. It checks `GOOGLE_AI_STUDIO_API_KEY`, `GEMINI_API_KEY`, then `GOOGLE_API_KEY`. The existing `google` provider checks `GOOGLE_API_KEY` before `GEMINI_API_KEY`. Check project billing and credit eligibility in AI Studio.
+
+Set `"execution":"batch"` on any config. The default remains online. Local `batches` can mix both modes. See the [paused multi-turn example](examples/studio-batch.json). In Python, pass `start_paused=True` to `submit`. Review the project, model and workload before resuming. For follow-ups, include the visible prior answer in an assistant message. To generate new answers, wait for the first job and join by query ID before submitting the second.
+
+- Supported routes include [Gemini inline](https://ai.google.dev/gemini-api/docs/batch-api), [OpenAI Responses or Chat](https://developers.openai.com/api/docs/guides/batch), [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/batch-processing), [OpenCode Console](https://opencode.ai/docs/console/api/batches/), [Bailian](https://help.aliyun.com/zh/model-studio/batch-inference) and [MiMo](https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/text-generation/batch-api). MiMo requires a regional `MIMO_BATCH_BASE_URL` ending in `/v1`. OpenCode needs a model with batch pricing and uses Chat for Gemini. System One is unsupported. DeepSeek and custom providers reject Batch by default. Enable a compatible Files + Batches service only via a trusted `DEEPSEEK_BATCH_BASE_URL` or `LLM_<NAME>_BATCH_BASE_URL` with the appropriate credentials.
+- Native Batch has local validation only, no paid online probe or fallback. Use non-streaming requests. `batchSize` accepts 1–5000, default 250 for Google and 1000 otherwise. Shards are capped at roughly 12 MB with up to 8 open per provider. Use smaller batches for large outputs. `timeout.totalMs` applies to each HTTP call, default 5 minutes. Polls run every minute, or after five minutes on errors.
+- Inspect `nativeBatches` in job status. The export includes the remote ID and per-attempt request key. Pausing stops new submissions and keeps collecting results. Failed or missing rows are held for manual review. Use `client.native_batch(job_id, batch_id, action)` with the local shard ID to `poll` or `cancel`. Cancellation also pauses new submissions for that job. Work already performed can still incur charges.
+- A lost creation acknowledgement locks the shard as `uncertain`. Check provider records, then use `action="attach", remote_id="..."` and resume. Only use `abandon` after verifying the remote job. Later retries may be billed twice. The HTTP route is `POST /api/jobs/:id/native-batches/:batch` with a body such as `{"action":"attach","remoteId":"..."}`.
+
+## Online Concurrency & Retries
 
 Understanding these three mechanics tells you whether the runner is stuck or just being polite to an upstream rate limit.
 

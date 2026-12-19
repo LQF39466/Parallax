@@ -3,6 +3,7 @@ import { canonical, validateConfig, validateQuery } from "./policy.js";
 import { classify, contentFilteredResult, decide } from "./retry.js";
 import { invoke, errorRecord, refreshCredentials } from "./providers.js";
 import { ConcurrencyWindow, controlKey } from "./concurrency.js";
+import { BatchRunner } from "./batch-runner.js";
 import { keyVariable } from "./endpoints.js";
 export { controlKey };
 
@@ -31,6 +32,7 @@ export class Scheduler {
     this.call = call;
     this.reloadCredentials = reloadCredentials;
     this.clock = clock;
+    this.batches = new BatchRunner(this);
     this.globalMax = globalMax;
     this.probeMax = Math.min(globalMax, probeMax);
     this.probeInterval = probeInterval;
@@ -85,6 +87,7 @@ export class Scheduler {
   }
   tick() {
     if (this.stopped) return false;
+    this.batches.tick();
     if (this.active.size >= this.globalMax) return true;
     const jobs = this.s.all(
       "SELECT * FROM jobs WHERE state IN ('preflight','running') ORDER BY created",
@@ -92,6 +95,7 @@ export class Scheduler {
     // Rotate jobs each tick so an older job cannot monopolize a provider.
     this.cursor = ((this.cursor || 0) + 1) % Math.max(1, jobs.length);
     jobs.push(...jobs.splice(0, this.cursor));
+    let online = false;
     for (const job of jobs) {
       if (this.active.size >= this.globalMax) break;
       let configs = this.s.all(
@@ -112,8 +116,13 @@ export class Scheduler {
       }
       for (const c of configs) {
         if (this.active.size >= this.globalMax) break;
-        const config = JSON.parse(c.body),
-          scope = controlKey(config),
+        const config = JSON.parse(c.body);
+        if (config.execution === "batch") {
+          this.batches.dispatch(c, config);
+          continue;
+        }
+        online = true;
+        const scope = controlKey(config),
           control = this.control(scope);
         const now = this.clock();
         if (
@@ -173,7 +182,7 @@ export class Scheduler {
         );
       }
     }
-    return jobs.length > 0;
+    return online || this.active.size > 0 || jobs.some(j => j.state === "preflight");
   }
   dispatch(item, c, config) {
     const id = randomUUID(),
@@ -317,6 +326,12 @@ export class Scheduler {
       );
     } else if (action === "resume") {
       if (job.state === "importing") throw Error("正在导入");
+      if (this.s.get("SELECT 1 FROM native_batches WHERE job=? AND phase='uncertain'", id))
+        throw Error("请先核对 Batch 提交状态并关联远端 ID，或确认放弃关联");
+      for (const { provider } of this.s.all(`SELECT DISTINCT provider FROM native_batches WHERE
+          job=? AND phase='pending' AND json_extract(error,'$.kind')='auth'`, id))
+        if (!this.reloadCredentials(provider)) throw Error(keyVariable(provider) + " 未配置");
+      this.s.run("UPDATE native_batches SET next=0 WHERE job=? AND phase='pending' AND error IS NOT NULL", id);
       const authItems = this.s.all(
         `SELECT i.id,c.body FROM items i JOIN configs c ON c.id=i.config
          WHERE i.job=? AND i.state='held' AND json_extract(i.error,'$.kind')='auth'`,
@@ -785,6 +800,7 @@ export class Scheduler {
       a.abort.abort(
         Object.assign(Error("服务关闭，结果不确定"), { name: "TimeoutError" }),
       );
+    await this.batches.stop();
     while (this.active.size) await new Promise((r) => setTimeout(r, 20));
   }
 }

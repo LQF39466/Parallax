@@ -29,8 +29,22 @@ export class Store {
       CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, config TEXT NOT NULL REFERENCES configs(id), query_id TEXT NOT NULL, input TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0, interruptions INTEGER NOT NULL DEFAULT 0, free_failures INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL DEFAULT 0, error TEXT, result TEXT, UNIQUE(job,query_id));
       CREATE INDEX IF NOT EXISTS queue_idx ON items(job,state,next,config);
       CREATE INDEX IF NOT EXISTS config_queue ON items(config,state,next);
+      CREATE INDEX IF NOT EXISTS batch_queue ON items(config,id) WHERE state IN ('queued','waiting');
       CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY, item INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, started INTEGER NOT NULL, ended INTEGER, state TEXT NOT NULL, counted INTEGER NOT NULL DEFAULT 1, error TEXT, usage TEXT, cost REAL, currency TEXT, request_id TEXT, partial TEXT);
       CREATE INDEX IF NOT EXISTS attempt_items ON attempts(item,started);
+      CREATE TABLE IF NOT EXISTS native_batches(
+        id TEXT PRIMARY KEY, job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        config TEXT NOT NULL, provider TEXT NOT NULL, total INTEGER NOT NULL, created INTEGER NOT NULL,
+        phase TEXT NOT NULL, remote_id TEXT, status TEXT, next INTEGER NOT NULL DEFAULT 0,
+        cancel INTEGER NOT NULL DEFAULT 0, error TEXT, cost REAL, UNIQUE(provider, remote_id)
+      );
+      CREATE INDEX IF NOT EXISTS native_pending ON native_batches(phase,next);
+      CREATE INDEX IF NOT EXISTS native_jobs ON native_batches(job,config);
+      CREATE TABLE IF NOT EXISTS native_items(
+        batch TEXT NOT NULL REFERENCES native_batches(id) ON DELETE CASCADE,
+        attempt TEXT PRIMARY KEY REFERENCES attempts(id) ON DELETE CASCADE, outcome TEXT
+      );
+      CREATE INDEX IF NOT EXISTS native_by_batch ON native_items(batch);
       CREATE TABLE IF NOT EXISTS controls(provider TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS actions(id INTEGER PRIMARY KEY, item INTEGER, job TEXT, time INTEGER, action TEXT, detail TEXT);
     `);
@@ -63,6 +77,8 @@ export class Store {
     }
   }
   begin(spec) {
+    if (spec?.startPaused !== undefined && typeof spec.startPaused !== "boolean")
+      throw Error("startPaused 必须为 boolean");
     const single = spec?.config !== undefined;
     if (single && spec.batches !== undefined) throw Error("config 与 batches 只能选一个");
     const definitions = single ? [{ id: "main", config: spec.config }] : spec?.batches;
@@ -108,7 +124,7 @@ export class Store {
         );
         batches.set(b.id, cid);
       }
-      return { id, batches, single, count: 0 };
+      return { id, batches, single, count: 0, startPaused: spec.startPaused === true };
     });
   }
   append(importer, rows) {
@@ -136,7 +152,7 @@ export class Store {
   }
   seal(importer) {
     if (!importer.count) throw Error("Job 不能为空");
-    this.run("UPDATE jobs SET state='preflight' WHERE id=?", importer.id);
+    this.run("UPDATE jobs SET state=? WHERE id=?", importer.startPaused ? "paused" : "preflight", importer.id);
     return importer.id;
   }
   recover() {
@@ -172,8 +188,15 @@ export class Store {
         );
       }
 
+      // A remote batch can outlive the process. Never run the online retry policy on it.
+      const unknown = JSON.stringify({ kind: "uncertain", message: "Batch 创建时中断，请核对供应商记录并关联远端 ID，避免重复计费" });
+      this.run("UPDATE native_batches SET phase='uncertain',error=? WHERE phase='creating'", unknown);
+      this.run(`UPDATE jobs SET state='preflight_blocked',error=? WHERE state!='paused'
+        AND id IN (SELECT job FROM native_batches WHERE phase='uncertain')`, unknown);
+      this.run("UPDATE native_batches SET next=0 WHERE phase='pending'");
       const rows = this.all(
-        "SELECT i.*,a.id AS attempt_id FROM items i JOIN attempts a ON a.item=i.id WHERE a.state='running'",
+        `SELECT i.*,a.id AS attempt_id FROM items i JOIN attempts a ON a.item=i.id WHERE a.state='running'
+         AND NOT EXISTS(SELECT 1 FROM native_items n WHERE n.attempt=a.id)`,
       );
       for (const i of rows) {
         const n = i.interruptions + 1;
@@ -281,6 +304,8 @@ export class Store {
            FROM items i JOIN attempts a ON a.item=i.id WHERE i.job=? AND a.state!='running' GROUP BY a.currency`,
           j.id,
         );
+        for (const row of this.batchFees(j.id))
+          billing.push({ n: 0, inp: 0, outp: 0, currency: "USD", cost: row.delta });
         let topError = null;
         if ((c.held || 0) + (c.waiting || 0) > 0) {
           const errRow = this.get(
@@ -338,6 +363,15 @@ export class Store {
       result,
     });
     return result;
+  }
+  // OpenCode may return only a batch total (USD). Add just the difference
+  // to per-attempt reports, never apportion a made-up price to individual rows.
+  batchFees(job) {
+    return this.all(`SELECT b.provider,b.config,b.cost - coalesce(sum(a.cost),0) AS delta,
+      count(*) - count(a.cost) AS extra,
+      sum(CASE WHEN a.usage IS NULL AND a.cost IS NULL THEN 1 ELSE 0 END) AS unknown
+      FROM native_batches b JOIN native_items n ON n.batch=b.id JOIN attempts a ON a.id=n.attempt
+      WHERE b.job=? AND b.cost IS NOT NULL GROUP BY b.id`, job);
   }
   summary(id) {
     const job = this.get("SELECT * FROM jobs WHERE id=?", id);
@@ -430,6 +464,15 @@ export class Store {
           (u.cost[b.currency || "unknown"] || 0) + b.cost;
     }
 
+    for (const row of this.batchFees(id)) {
+      for (const summary of [totals[row.provider], batchBilling[row.config]]) {
+        if (!summary) continue;
+        summary.cost.USD = (summary.cost.USD || 0) + row.delta;
+        summary.costAttempts += row.extra;
+        summary.unknownAttempts -= row.unknown;
+      }
+    }
+
     const batches = configRows.map((c) => {
       const rawU = batchBilling[c.id];
       const usage = rawU
@@ -493,6 +536,8 @@ export class Store {
       counts,
       totals,
       batches,
+      nativeBatches: this.all(`SELECT * FROM native_batches WHERE job=? ORDER BY created`, id)
+        .map(row => ({ ...row, error: parseErrorSafe(row.error) })),
       errorGroups,
       configs: configRows.map((x) => ({
         batch: x.batch,
