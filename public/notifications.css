@@ -1,0 +1,159 @@
+#notify-toggle {
+  min-width: 60px;
+}
+#notify-complete {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 41px;
+  height: 25px;
+  border: 0;
+  border-radius: 99px;
+  background: var(--border-strong);
+  padding: 3px;
+  margin: 0;
+  transition: background 180ms;
+}
+#notify-complete:checked {
+  background: var(--accent);
+}
+#notify-complete::after {
+  content: "";
+  display: block;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 4px #17213a50;
+  transition: transform 290ms var(--spring, ease-out);
+}
+#notify-complete:checked::after {
+  transform: translateX(16px);
+}
+.pref-row:has(#notify-complete) {
+  cursor: pointer;
+}
+
+#toasts .task-notice {
+  display: flex;
+  align-items: center;
+  justify-self: end;
+  width: min(378px, calc(100vw - 40px));
+  padding: 7px;
+  gap: 2px;
+  border-radius: 21px;
+  background: color-mix(in srgb, var(--surface) 87%, transparent);
+  box-shadow:
+    var(--shadow-lg),
+    inset 0 1px 0 var(--rim);
+  animation: notice-arrive 340ms var(--spring, ease-out);
+}
+.notice-action {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+  border-radius: 15px;
+  gap: 11px;
+  min-height: 54px;
+  padding: 6px 8px;
+  text-align: left;
+}
+.notice-action:hover {
+  background: var(--accent-soft);
+}
+.notice-symbol {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 35px;
+  height: 35px;
+  color: var(--tone, var(--accent));
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  border-radius: 12px;
+}
+.task-notice[data-kind="complete"] {
+  --tone: var(--ok);
+}
+.task-notice[data-kind="held"],
+.task-notice[data-kind="blocked"] {
+  --tone: var(--bad);
+}
+.task-notice[data-kind="risk"],
+.task-notice[data-kind="budget"],
+.task-notice[data-kind="shared"] {
+  --tone: var(--wait);
+}
+.notice-summary {
+  flex: 1;
+  min-width: 0;
+}
+.notice-path {
+  display: flex;
+  align-items: center;
+  margin-top: 2px;
+}
+.notice-path > span:first-child:not(:last-child) {
+  flex: none;
+  max-width: 52%;
+}
+.notice-path > span + span {
+  margin-inline-start: 6px;
+  padding-inline-start: 7px;
+  position: relative;
+}
+.notice-path > span + span::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(50% - 1px);
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.notice-target {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent);
+  font-size: var(--type-caption);
+  white-space: nowrap;
+}
+.notice-target svg,
+.task-notice .icon svg {
+  width: 14px;
+  height: 14px;
+}
+.task-notice .icon {
+  color: var(--muted);
+}
+@keyframes notice-arrive {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+    scale: 0.95;
+  }
+}
+@media (max-width: 480px) {
+  #toasts {
+    right: 12px;
+    bottom: max(14px, env(safe-area-inset-bottom));
+  }
+  #toasts .task-notice {
+    width: calc(100vw - 24px);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  #toasts .task-notice {
+    background: var(--surface);
+  }
+}
+@media (forced-colors: active) {
+  #notify-complete {
+    appearance: auto;
+  }
+  #notify-complete::after {
+    display: none;
+  }
+}

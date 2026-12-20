@@ -1,1901 +1,1178 @@
-// ───────── 常量 ─────────
-const LABELS = {
-  preflight: "预检中",
-  preflight_blocked: "预检未通过",
-  running: "执行中",
-  paused: "已暂停",
-  completed: "已完成",
-  needs_attention: "等待人工处理",
-  queued: "排队",
-  waiting: "等待重试",
-  held: "挂起",
-  succeeded: "成功",
-  skipped: "跳过",
-  importing: "导入中",
-  failed: "失败",
-  uncertain: "提交状态未知",
-  creating: "正在提交",
-  pending: "已提交",
-  done: "已回收",
-};
-const ERR_KINDS = {
-  auth: "认证/密钥",
-  parameter: "参数错误",
-  quota: "余额不足",
-  rate: "触发限流",
-  content: "内容审核",
-  output: "输出异常",
-  interrupted: "连接中断",
-  transient: "上游临时故障",
-  unsent: "网络未发送",
-  configuration: "证书/配置",
-  unknown: "未知错误",
-};
-const ACTION_LABELS = {
-  retry: "手动重试",
-  skip: "手动跳过",
-  manual_refusal: "标记拒答",
-  bulk_patch_retry: "批量改配并重试",
-  bulk_patch_config: "批量改配",
-  pause: "暂停任务",
-  resume: "恢复任务",
-};
-const COLORS = {
-  succeeded: "var(--ok)",
-  skipped: "var(--idle)",
-  running: "var(--run)",
-  queued: "var(--border)",
-  waiting: "var(--wait)",
-  held: "var(--bad)",
-};
-const ACTIONABLE = new Set(["held", "waiting", "skipped"]);
-const FILTERS = ["", "held", "waiting", "running", "queued", "succeeded", "skipped"];
-const PAGE_SIZE = 100;
-const SYSTEMONE_MODELS = new Set(["gemini-decision-1", "jev-1.13"]);
+import { confirmJob, confirmSingle, reviewBudgetRisk, budgetRiskBanner } from "./authorize.js";
+import { openFinder, syncFinder } from "./finder.js";
+import { arrange } from "./motion.js";
+import {
+  taskLink,
+  taskBill,
+  editTaskBudget,
+  grouped,
+  taskScope,
+  clearTask,
+  showTask,
+  configStrip,
+  thinkingLabel,
+} from "./tasks.js";
+import { family, providerName } from "./families.js";
+import { updateNotifications, backgroundNotifications } from "./notifications.js";
+import { changeJob, bytes } from "./storage.js";
+import { settingsPage, closeSettings, quickSetup } from "./settings.js";
+import { intervene, invalidSetup } from "./intervention.js";
+import { dashboard } from "./overview.js";
+import { analytics, resetAnalytics } from "./analytics.js";
+import {
+  $,
+  h,
+  icon,
+  sheet,
+  confirmAction,
+  button,
+  badge,
+  label,
+  stackBar,
+  updateStack,
+  money,
+  ago,
+  sum,
+  kindLabel,
+  fmtN,
+  cacheLabel,
+  fmtCompact,
+  fmtDuration,
+  fmtTime,
+  errMsg,
+  tryJSON,
+  api,
+  post,
+  path,
+  toast,
+  guard,
+  fail,
+  copyText,
+  state,
+  refresh,
+} from "./ui.js";
+import { editBudget, inspectUsage, amount, coverage, spendBar, jobCost } from "./billing.js";
+import { requests, filterItems } from "./items.js";
+import { openItem, openConfigModal } from "./inspector.js";
 
-// ───────── 工具 ─────────
-const $ = (id) => document.getElementById(id);
-const label = (s) => LABELS[s] || s;
-const kindLabel = (k) => ERR_KINDS[k] || k || "异常";
-const fmtN = (n) => (n || 0).toLocaleString();
-const fmtTime = (t) => (t ? new Date(t).toLocaleString() : "");
-const fmtCompact = (n) => {
-  const v = Number(n || 0);
-  if (v >= 1_000_000_000) return `${(v / 1_000_000_000).toFixed(2)}B`;
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
-  if (v >= 10_000) return `${(v / 1_000).toFixed(1)}K`;
-  return v.toLocaleString();
-};
-const fmtDuration = (ms) => {
-  if (ms == null || !Number.isFinite(ms)) return "—";
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  const m = Math.floor(ms / 60_000);
-  const s = Math.round((ms % 60_000) / 1000);
-  return `${m}m${s}s`;
-};
-const tryJSON = (raw) => {
-  if (typeof raw !== "string") return raw;
-  try { return JSON.parse(raw); } catch { return raw; }
-};
-const errObj = (raw) => {
-  if (!raw) return null;
-  const parsed = tryJSON(raw);
-  return parsed && typeof parsed === "object" ? parsed : { message: String(raw) };
-};
-const errMsg = (raw) => {
-  const obj = errObj(raw);
-  return obj ? obj.message ?? JSON.stringify(obj) : "";
-};
-const sum = (o) => Object.values(o || {}).reduce((a, b) => a + b, 0);
-const money = (cost, digits = 4) =>
-  Object.entries(cost || {})
-    .filter(([, n]) => Number.isFinite(n))
-    .map(([c, n]) => `${c} ${n.toFixed(digits)}`)
-    .join(" / ") || "—";
+const done = (c) => (c.succeeded || 0) + (c.skipped || 0);
+const percent = (c) => (sum(c) ? (done(c) * 100) / sum(c) : 0);
+const progressLabel = (pct) => (pct > 0 && pct < 1 ? "<1%" : Math.floor(pct) + "%");
+const settled = (j) => j.state === "paused" && done(j.counts) === sum(j.counts);
+const sampling = (j) => ["pending", "running"].includes(j.single?.state);
+const blocked = (j) => j.budgetRisk || j.taskBudget?.blocked || j.budgetBlocked || j.budget?.blocked;
+const watching = (j) => ["preflight", "running"].includes(j.state);
+const attention = (j) =>
+  !settled(j) &&
+  !!(
+    j.counts.held ||
+    ["preflight_blocked", "needs_attention"].includes(j.state) ||
+    (blocked(j) && j.state === "paused")
+  );
+const review = (j) => j.state === "paused" && !attention(j) && !j.counts.running && !sampling(j);
+const awaitingReview = (j) => review(j) && !settled(j) && (!j.concludedAttempts || !!j.single);
+function railTone(j) {
+  if (attention(j)) return "held";
+  if (sampling(j)) return "sampling";
+  if (j.children ? review(j) && j.children.some(awaitingReview) : awaitingReview(j)) return "review";
+  return j.state;
+}
+function priority(j) {
+  if (j.budgetRisk) return -1;
+  if (attention(j)) return 0;
+  if (watching(j) || sampling(j) || j.counts.running) return 1;
+  return j.state === "completed" ? 3 : 2;
+}
+// Completion timestamps change with every response. Only a change of priority
+// should move an existing task while the researcher is reading the list.
+const orderJobs = (a, b) => priority(a) - priority(b) || b.created - a.created;
 
-const ago = (t) => {
-  if (!t) return "—";
-  const m = Math.round((Date.now() - t) / 60000);
-  if (m < 1) return "刚刚";
-  if (m < 60) return `${m} 分钟前`;
-  if (m < 1440) return `${Math.round(m / 60)} 小时前`;
-  return `${Math.round(m / 1440)} 天前`;
-};
-
-function h(tag, props = {}, ...children) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (v == null || v === false) continue;
-    if (k === "class") el.className = v;
-    else if (k === "style") el.style.cssText = v;
-    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else if (k === "dataset") Object.assign(el.dataset, v);
-    else if (k in el) el[k] = v;
-    else el.setAttribute(k, v);
+function jobBadge(j) {
+  if (sampling(j)) return badge("sampling");
+  if (settled(j)) return badge("paused");
+  if (j.budgetRisk)
+    return h("span", { class: "badge", dataset: { s: "waiting" } }, "预算暂停");
+  if (j.state === "paused" && blocked(j))
+    return h("span", { class: "badge", dataset: { s: "held" } }, "预算暂停");
+  if (awaitingReview(j)) return badge("review");
+  if (j.counts.held) return badge("held");
+  return badge(j.state);
+}
+let data,
+  overviewStream,
+  jobStream,
+  allDays = false,
+  inSettings = false,
+  inSetup = false;
+let lastSide = "",
+  lastList = "",
+  lastModels = "",
+  lastSample = "";
+const jobLink = (j) => "#job/" + encodeURIComponent(j.id);
+const scope = (b) => (b.config.provider === "opencode" ? "opencode:" + b.config.model : b.config.provider);
+const controls = () => data?.status.controls || {};
+const general = () => data?.status || {};
+const soon = (time) => fmtDuration(Math.max(0, time - Date.now()));
+function nav() {
+  const active = state.taskId || data.jobs.find((j) => j.id === state.jobId)?.taskId;
+  // The sidebar is a short working set. Keep the selected experiment in it
+  // even when newer runs or failures would push it out of the first screen.
+  const collected = grouped(data.jobs, true, active);
+  const jobs = collected.slice(0, 16);
+  for (const id of [active, state.jobId]) {
+    if (!id || jobs.some((j) => j.id === id)) continue;
+    const current = collected.find((j) => j.id === id);
+    if (current) jobs.push(current);
   }
-  el.append(...children.flat().filter((c) => c != null && c !== false));
-  return el;
+  const key = JSON.stringify([
+    state.jobId,
+    state.taskId,
+    inSettings,
+    jobs.map((j) => [j.id, railTone(j), j.counts, j.name]),
+  ]);
+  if (lastSide === key) return;
+  lastSide = key;
+  if (inSettings) $("settings-link").setAttribute("aria-current", "page");
+  else $("settings-link").removeAttribute("aria-current");
+  if (!state.taskId && !state.jobId && !inSettings) $("home").setAttribute("aria-current", "page");
+  else $("home").removeAttribute("aria-current");
+  $("recent").previousElementSibling.hidden = !jobs.length && !data.hiddenCount;
+  arrange($("recent"), jobs, (j, row) => {
+    const pct = percent(j.counts);
+    const tone = railTone(j);
+    const problem = tone === "held";
+    const symbol = j.children
+      ? "layers"
+      : problem
+        ? "attention"
+        : j.state === "completed"
+          ? "check"
+          : tone === "review"
+            ? "review"
+            : review(j)
+              ? "pause"
+              : "activity";
+    if (!row)
+      row = h(
+        "a",
+        { class: "nav recent" + (j.taskId ? " subjob" : ""), href: j.children ? taskLink(j.id) : jobLink(j) },
+        h("i", { class: "status-mark" }),
+        h("div", { class: "rail-name ellipsis" }, j.name),
+        h("small", { class: "rail-percent" }),
+        h("div", { class: "rail-track" }, h("i"), h("i")),
+      );
+    row.title = `${j.name} · ${fmtN(done(j.counts))} / ${fmtN(sum(j.counts))} · ${problem ? "待处理" : label(tone)}`;
+    row.setAttribute("aria-label", row.title);
+    if (row.children[1].textContent !== j.name) row.children[1].textContent = j.name;
+    row.dataset.s = tone;
+    if (j.id === state.jobId || j.id === state.taskId) row.setAttribute("aria-current", "page");
+    else row.removeAttribute("aria-current");
+    if (row.dataset.symbol !== symbol) {
+      row.dataset.symbol = symbol;
+      row.firstChild.replaceChildren(icon(symbol));
+    }
+    row.children[2].textContent = progressLabel(pct);
+    row.lastChild.firstChild.style.width = pct > 0 ? `max(2px, ${pct}%)` : "0%";
+    const held = j.counts.held;
+    row.lastChild.lastChild.style.width = held ? `max(2px, ${(100 * held) / sum(j.counts)}%)` : "0%";
+    return row;
+  });
 }
 
-const badge = (s, extraCls = "") =>
-  h("span", { class: `badge ${extraCls}`.trim(), dataset: { s } }, label(s));
-
-const stackBar = (c, cls = "") => {
-  const total = sum(c);
+function historyBars(bins) {
+  if (!bins.some(Boolean)) return null;
+  const max = Math.max(...bins);
   return h(
     "div",
-    { class: `stack ${cls}`.trim() },
-    ...Object.keys(COLORS).map((k) =>
-      h("span", {
-        style: `width:${total ? ((c[k] || 0) / total) * 100 : 0}%;background:${COLORS[k]}`,
-        title: `${label(k)} ${fmtN(c[k] || 0)}`,
+    { class: "chart", title: "近 60 秒，每列 5 秒" },
+    bins.map((n) =>
+      h("i", {
+        style: `height:${Math.max(9, (n / max) * 100)}%;opacity:${n ? 0.44 + (0.56 * n) / max : 0.14}`,
+        title: n + " 条",
       }),
     ),
   );
-};
-
-async function api(path, options) {
-  const res = await fetch(path, options);
-  const data = await res.json();
-  if (!res.ok) throw Error(data.error || res.statusText);
-  return data;
 }
-const post = (path, body = {}) =>
-  api(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-function toast(msg, kind = "info") {
-  const el = h("div", { class: `toast ${kind}` }, msg?.message || String(msg));
-  $("toasts").append(el);
-  setTimeout(() => el.remove(), kind === "error" ? 7000 : 3500);
+function metric(title, value, sub, extra, props = {}) {
+  return h(
+    "div",
+    { class: "metric", ...props },
+    h("div", { class: "metric-title" }, title),
+    h("div", { class: "figure" }, value, extra),
+    h("small", {}, sub),
+  );
 }
-const fail = (e) => toast(e, "error");
-const guard = (fn) => (...a) => Promise.resolve(fn(...a)).catch(fail);
-
-async function copyText(str, msg = "已复制到剪贴板") {
-  try {
-    await navigator.clipboard.writeText(str);
-    toast(msg);
-  } catch {
-    toast("复制失败，请手动选中复制", "error");
+function metrics(el, j, id, context = data) {
+  const c = j.counts,
+    pct = percent(c);
+  const bins = id
+    ? context?.activity?.[id] || Array(12).fill(0)
+    : Object.values(context.activity || {}).reduce((v, a) => a.map((n, i) => n + v[i]), Array(12).fill(0));
+  const rate = sum(bins);
+  const progress = metric(
+    "完成进度",
+    progressLabel(pct),
+    `${fmtN(done(c))} / ${fmtN(sum(c))} 条`,
+    h(
+      "div",
+      { class: "ring", style: `--pct:${pct}%;--tone:${pct === 100 ? "var(--ok)" : "var(--accent)"}` },
+      pct === 100 && icon("check"),
+    ),
+  );
+  const eta =
+    id &&
+    j.state === "running" &&
+    !j.nativeBatches.length &&
+    rate >= 3 &&
+    bins.slice(0, 6).some(Boolean) &&
+    c.queued
+      ? "约剩 " + fmtDuration((60000 * ((c.running || 0) + c.queued + (c.waiting || 0))) / rate)
+      : null;
+  const throughput = metric(
+    "近 1 分钟成功",
+    h("span", {}, fmtN(rate), h("em", {}, " 条")),
+    eta || `在途 ${fmtN(c.running)} 条`,
+    id && historyBars(bins),
+  );
+  const tokens = metric(
+    button(
+      "Token 用量",
+      () => inspectUsage(id ? j : context.totals, id ? null : context.jobs),
+      "link",
+      "right",
+    ),
+    j.concludedAttempts ? fmtCompact(j.inputTokens + j.outputTokens) : "—",
+    `输入 ${fmtCompact(j.inputTokens)} · 输出 ${fmtCompact(j.outputTokens)}`,
+    null,
+    { title: `输入 ${fmtN(j.inputTokens)} · 输出 ${fmtN(j.outputTokens)}` },
+  );
+  const b = j.budget;
+  const bill = id
+    ? metric(
+        button("价格与预算", editBudget, "link", "settings"),
+        (b.estimated || b.limit != null || b.prices.length) && (!b.unknown || b.spent)
+          ? (b.estimated ? "≈ " : "") + amount(b, b.spent)
+          : money(j.cost),
+        b.limit != null
+          ? "上限 " + amount(b, b.limit)
+          : b.projected != null && (c.queued || c.running || c.waiting) && j.concludedAttempts
+            ? "预计 " + amount(b, b.projected)
+            : coverage(j),
+        null,
+        { title: `平台费用 ${money(j.cost)} · 本地估价 ${amount(b, b.estimated)} · ${coverage(j)}` },
+      )
+    : taskBill(context.jobs);
+  if (b?.limit && (!b.unknown || b.spent)) {
+    bill.append(spendBar(b));
+    const over = b.projected != null && b.projected > b.limit;
+    if (over && !b.exceeded) {
+      bill.querySelector("small").textContent = "预计超出 " + amount(b, b.projected - b.limit);
+      bill.querySelector("small").className = "cool";
+    }
   }
-}
-
-// ───────── 主题切换 ─────────
-const THEME_MODES = [
-  ["auto", "◐ 跟随系统"],
-  ["light", "☀ 浅色"],
-  ["dark", "☾ 深色"],
-];
-function getSavedTheme() {
-  try { return localStorage.getItem("llm-jobs-theme") || "auto"; } catch { return "auto"; }
-}
-function applyTheme(mode) {
-  if (mode === "auto") delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = mode;
-  try { localStorage.setItem("llm-jobs-theme", mode); } catch { /* ignore */ }
-  const item = THEME_MODES.find(([m]) => m === mode) || THEME_MODES[0];
-  $("theme-toggle").textContent = item[1];
-}
-applyTheme(getSavedTheme());
-$("theme-toggle").onclick = () => {
-  const cur = getSavedTheme();
-  const next = THEME_MODES[(THEME_MODES.findIndex(([m]) => m === cur) + 1) % THEME_MODES.length][0];
-  applyTheme(next);
-};
-
-// ───────── 状态 ─────────
-const state = {
-  view: "overview",
-  jobId: null,
-  summary: null,
-  globalStream: null,
-  jobStream: null,
-  includeArchived: false,
-  jobSearch: "",
-  overview: {
-    jobs: [],
-    totals: { counts: {}, cost: {} },
-    hiddenCount: 0,
-    status: { controls: {}, active: 0, globalMax: 128, fatal: null },
-  },
-  filter: "",
-  batchFilter: "",
-  itemSearch: "",
-  after: 0,
-  cursorStack: [],
-  pageNum: 1,
-  rows: [],
-  chosen: new Set(),
-  current: null,
-  overrideMessages: false,
-  bulkBusy: false,
-  fatal: null,
-  itemsSig: "",
-  sidebarSig: "",
-  cfgScope: null,
-};
-const controls = () => state.overview.status?.controls || {};
-
-let connected = true;
-function setConnection(ok) {
-  if (ok === connected) return;
-  connected = ok;
-  $("connection").dataset.ok = ok;
-  $("connection").lastElementChild.textContent = ok ? "" : "连接中断，正在重连…";
-  $("connection").title = ok ? "实时连接正常" : "";
-}
-
-function updateBanner() {
-  const text = state.fatal ? `服务已停止派发：${state.fatal}` : "";
-  $("banner").hidden = !text;
-  $("banner").textContent = text;
-}
-
-// ───────── 路由与全局数据流 ─────────
-function route() {
-  const m = location.hash.match(/^#job\/(.+)$/);
-  if (!m) return openOverview();
-  const [rawId, qs] = m[1].split("?");
-  const params = new URLSearchParams(qs || "");
-  openJob(decodeURIComponent(rawId), {
-    state: params.get("state") || "",
-    batch: params.get("batch") || "",
-  }).catch(fail);
-}
-window.addEventListener("hashchange", route);
-$("nav-overview").onclick = () => { location.hash = ""; };
-
-function openOverview() {
-  state.view = "overview";
-  state.jobId = null;
-  state.jobStream?.close();
-  state.jobStream = null;
-  state.summary = null;
-  $("overview").hidden = false;
-  $("detail").hidden = true;
-  renderAll();
-}
-
-function connectStream() {
-  state.globalStream?.close();
-  const url = state.includeArchived ? "/api/stream?all=1" : "/api/stream";
-  const es = new EventSource(url);
-  state.globalStream = es;
-  es.onopen = () => setConnection(true);
-  es.onerror = () => setConnection(false);
-  es.onmessage = (e) => {
-    setConnection(true);
-    state.overview = JSON.parse(e.data);
-    state.fatal = state.overview.status?.fatal || null;
-    renderAll();
+  let speed = throughput;
+  if (!id && !rate && !c.running) {
+    const confirmations = context.jobs.filter(awaitingReview);
+    speed =
+      confirmations.length && !c.held
+        ? metric("待确认模型", fmtN(confirmations.length), "排队 " + fmtN(c.queued) + " 条")
+        : metric(
+            "待处理请求",
+            h("span", {}, fmtN(c.held), h("em", {}, " 条")),
+            `排队 ${fmtN(c.queued)} · 跳过 ${fmtN(c.skipped)}`,
+          );
+  }
+  if (id && !watching(j) && !sampling(j) && !c.running) {
+    const n = j.durationSamples;
+    speed = metric(
+      "平均耗时",
+      n ? fmtDuration(j.durationMs / n) : "—",
+      n === j.concludedAttempts ? `已结束 ${fmtN(n)} 次` : `已计时 ${fmtN(n)} / ${fmtN(j.concludedAttempts)} 次`,
+    );
+  }
+  if (j.cacheReadTokens != null || j.cacheWriteTokens != null) {
+    tokens.title += " · " + cacheLabel(j);
+    tokens.append(h("small", { class: "cache-line" }, cacheLabel(j, true)));
+  }
+  const interactive = (node, fn) => {
+    node.classList.add("inspectable");
+    node.onclick = (e) => {
+      if (!e.target.closest("button")) fn();
+    };
   };
+  interactive(tokens, () => inspectUsage(id ? j : context.totals, id ? null : context.jobs));
+  if (id) interactive(bill, () => inspectUsage(j));
+  const focusIndex = [...el.children].findIndex((m) => m.contains(document.activeElement));
+  el.replaceChildren(progress, speed, tokens, bill);
+  el.children[focusIndex]?.querySelector("button")?.focus({ preventScroll: true });
 }
 
-async function reloadOverviewNow() {
-  const url = state.includeArchived ? "/api/overview?all=1" : "/api/overview";
-  state.overview = await api(url);
-  state.fatal = state.overview.status?.fatal || null;
-  renderAll();
-}
-
-function renderAll() {
-  renderSidebar();
-  updateBanner();
-  if (state.view === "overview") renderOverview();
-  else if (state.summary) renderBatchesTable(state.summary);
-}
-
-// ───────── 侧栏 ─────────
-$("job-search").oninput = (e) => {
-  state.jobSearch = e.target.value.trim().toLowerCase();
-  renderSidebar();
-};
-$("toggle-archived").onclick = () => {
-  state.includeArchived = !state.includeArchived;
-  state.sidebarSig = "";
-  connectStream();
-  renderSidebar();
-};
-
-function isAttentionJob(j) {
-  const c = j.counts || {};
-  return (c.held || 0) + (c.waiting || 0) > 0 || !["running", "completed"].includes(j.state);
-}
-
-function renderSidebar() {
-  const { jobs = [], hiddenCount = 0 } = state.overview;
-  $("nav-overview").classList.toggle("selected", state.view === "overview");
-  const attnCount = jobs.filter(isAttentionJob).length;
-  $("nav-attention-count").hidden = attnCount === 0;
-  $("nav-attention-count").textContent = String(attnCount);
-
-  $("side-scope").textContent = state.includeArchived ? `全部 (${jobs.length})` : "近 3 天活跃";
-  const toggleBtn = $("toggle-archived");
-  toggleBtn.setAttribute("aria-pressed", String(state.includeArchived));
-  if (state.includeArchived) {
-    toggleBtn.textContent = "仅看近 3 天活跃";
-    toggleBtn.disabled = false;
-  } else {
-    toggleBtn.textContent = `显示历史任务 (${hiddenCount})`;
-    toggleBtn.disabled = hiddenCount === 0;
+function renderList() {
+  const task = state.taskId;
+  const context = task ? taskScope(data, task) : data;
+  const jobs = context.jobs;
+  if (task) showTask(task, jobs);
+  $("scopes").hidden = !!task;
+  $("find").hidden = !!task;
+  $("model-search").hidden = !task;
+  const query = task ? $("search").value.trim().toLowerCase() : "";
+  const empty = inSetup || (!task && !jobs.length && !data.hiddenCount);
+  if (empty && !$("welcome").childElementCount) quickSetup($("welcome"), guide, inSetup);
+  if (!empty && $("welcome").childElementCount) $("welcome").replaceChildren();
+  $("welcome").hidden = !empty;
+  $("stats").hidden = empty || !task;
+  $("list-head").hidden = $("list").hidden = empty || !task;
+  $("no-recent").hidden = empty || !!task || !!jobs.length;
+  dashboard(context, !empty && !!jobs.length, allDays, findTasks);
+  $("overview-tools").hidden = empty || (!!task && jobs.length < 7 && !query);
+  if (empty || !task) {
+    if (lastList) $("list").replaceChildren();
+    lastList = "";
+    return;
   }
-
-  const q = state.jobSearch;
-  const filtered = q
-    ? jobs.filter(
-        (j) =>
-          j.name.toLowerCase().includes(q) ||
-          j.id.toLowerCase().includes(q) ||
-          (j.models || []).some((m) => m.toLowerCase().includes(q)),
+  const matches = query
+    ? jobs.filter((j) =>
+        [j.name, j.id, ...j.models, ...j.providers, ...j.providers.map(providerName)].some((v) =>
+          v?.toLowerCase().includes(query),
+        ),
       )
     : jobs;
-
-  const sig = JSON.stringify([
-    state.jobId,
-    state.view,
-    q,
-    filtered.map((j) => [j.id, j.name, j.state, j.counts, j.lastActivity]),
-  ]);
-  $("jobs-empty").hidden = filtered.length > 0;
-  $("jobs-empty").textContent = q ? "没有匹配的任务" : "暂无活跃任务";
-  if (sig === state.sidebarSig) return;
-  state.sidebarSig = sig;
-
-  const listEl = $("jobs");
-  const prevScroll = listEl.scrollTop;
-  listEl.replaceChildren(
-    ...filtered.map((j) => {
-      const c = j.counts || {};
-      const total = sum(c);
-      const done = (c.succeeded || 0) + (c.skipped || 0);
-      return h(
-        "li",
-        {},
-        h(
-          "button",
-          {
-            type: "button",
-            class: "job" + (j.id === state.jobId && state.view === "job" ? " selected" : ""),
-            onclick: () => { location.hash = `#job/${encodeURIComponent(j.id)}`; },
-          },
-          h("span", { class: "job-title" }, j.name),
-          stackBar(c, "mini"),
-          h(
-            "div",
-            { class: "meta" },
-            h("div", { class: "row" }, badge(j.state, "sm"), c.held ? h("span", { class: "tag bad" }, `${c.held} 挂起`) : null),
-            h("span", { class: "meta-counts" }, `${fmtN(done)}/${fmtN(total)} · ${ago(j.lastActivity)}`),
-          ),
-        ),
-      );
-    }),
-  );
-  listEl.scrollTop = prevScroll;
-}
-
-// ───────── 总览 ─────────
-const kpi = (title, value, sub, cls = "", valueTitle = "") =>
-  h(
-    "div",
-    { class: `kpi ${cls}`.trim() },
-    h("span", {}, title),
-    h("strong", { title: valueTitle || null }, value),
-    sub && h("small", { class: "muted" }, sub),
-  );
-
-function renderOverview() {
-  const { jobs = [], totals = { counts: {}, cost: {} }, hiddenCount = 0, status = {} } = state.overview;
-  const c = totals.counts || {};
-  const total = sum(c);
-  const done = (c.succeeded || 0) + (c.skipped || 0);
-  const pending = (c.held || 0) + (c.waiting || 0);
-  const runningJobs = jobs.filter((j) => j.state === "running" || j.state === "preflight").length;
-  const attnJobs = jobs.filter(isAttentionJob);
-  const doneJobs = jobs.filter((j) => j.state === "completed").length;
-
-  $("overview-subtitle").textContent = state.includeArchived
-    ? `显示全部 ${jobs.length} 个任务`
-    : `统计范围：近 3 天活跃的 ${jobs.length} 个任务${hiddenCount ? `（已自动隐藏 ${hiddenCount} 个历史任务）` : ""}`;
-
-  const totalTokens = (totals.inputTokens || 0) + (totals.outputTokens || 0);
-  $("kpis").replaceChildren(
-    kpi("可见任务", fmtN(jobs.length), `${runningJobs} 执行中 · ${attnJobs.length} 需关注 · ${doneJobs} 完成`),
-    kpi("整体完成度", total ? `${Math.round((done / total) * 100)}%` : "—", `${fmtN(done)} / ${fmtN(total)} 条请求`),
-    kpi("在途并发", `${fmtN(status.active)} / ${fmtN(status.globalMax || 128)}`, "全局实时在途请求"),
-    kpi(
-      "待处理异常",
-      fmtN(pending),
-      `${fmtN(c.held)} 挂起 · ${fmtN(c.waiting)} 等待重试`,
-      c.held ? "warn" : "",
-    ),
-    kpi("累计费用", money(totals.cost), `${fmtN(totals.attempts)} 次已结算尝试`),
-    kpi(
-      "累计 Token",
-      fmtCompact(totalTokens),
-      `入 ${fmtCompact(totals.inputTokens)} · 出 ${fmtCompact(totals.outputTokens)}`,
-      "",
-      `精确总计 ${fmtN(totalTokens)} (输入 ${fmtN(totals.inputTokens)} / 输出 ${fmtN(totals.outputTokens)})`,
-    ),
-  );
-
-  $("attention-sub").textContent = attnJobs.length ? `${attnJobs.length} 个任务需要关注或处置` : "";
-  $("attention").replaceChildren(
-    ...(attnJobs.length
-      ? attnJobs.map(attentionRow)
-      : [h("p", { class: "empty-row" }, "一切正常，当前没有需要处理的异常任务")]),
-  );
-
-  const ctlEntries = Object.entries(controls());
-  $("overview-controls").replaceChildren(
-    ctlEntries.length
-      ? controlsTable(ctlEntries.map(([key, ctl]) => ({ name: key, ctl })))
-      : h("p", { class: "empty-row" }, "尚无 Provider 并发控制记录"),
-  );
-}
-
-function attentionRow(j) {
-  const c = j.counts || {};
-  const total = sum(c);
-  const done = (c.succeeded || 0) + (c.skipped || 0);
-  const issueText = j.topError
-    ? `[${kindLabel(j.topError.kind)}] ${j.topError.message}（${j.topError.count} 条）`
-    : j.error
-      ? errMsg(j.error)
-      : [c.held && `${c.held} 挂起`, c.waiting && `${c.waiting} 等待重试`, c.queued && `${c.queued} 排队`]
-          .filter(Boolean)
-          .join(" · ");
-
-  const canDelete = (c.running || 0) === 0 && (c.succeeded || 0) === 0;
-  const canResume = ["paused", "preflight_blocked", "needs_attention"].includes(j.state);
-
-  return h(
-    "div",
-    {
-      class: "attn-row",
-      onclick: () => { location.hash = `#job/${encodeURIComponent(j.id)}`; },
-    },
-    h(
-      "div",
-      { class: "attn-main" },
-      h(
-        "div",
-        { class: "attn-title" },
-        h("b", {}, j.name),
-        badge(j.state),
-        ...(j.models || []).slice(0, 3).map((m) => h("span", { class: "tag" }, m)),
-        (j.models || []).length > 3 ? h("span", { class: "tag" }, `+${j.models.length - 3}`) : null,
-      ),
-      issueText ? h("div", { class: "attn-err", title: issueText }, issueText) : null,
-    ),
-    h(
-      "div",
-      { class: "attn-prog" },
-      stackBar(c, "mini"),
-      h("div", { class: "attn-prog-meta" }, h("span", {}, `${fmtN(done)} / ${fmtN(total)}`), h("span", {}, ago(j.lastActivity))),
-    ),
-    h(
-      "div",
-      { class: "attn-actions", onclick: (e) => e.stopPropagation() },
-      c.held > 0 &&
-        h(
-          "button",
-          {
-            type: "button",
-            class: "btn sm",
-            onclick: () => { location.hash = `#job/${encodeURIComponent(j.id)}?state=held`; },
-          },
-          `定位挂起 (${c.held})`,
-        ),
-      canResume &&
-        h(
-          "button",
-          {
-            type: "button",
-            class: "btn sm",
-            onclick: guard(async () => {
-              await post(`/api/jobs/${encodeURIComponent(j.id)}/resume`);
-              toast("任务已恢复派发。");
-              await reloadOverviewNow();
-            }),
-          },
-          "恢复",
-        ),
-      canDelete &&
-        h(
-          "button",
-          {
-            type: "button",
-            class: "btn sm danger-ghost",
-            onclick: guard(async () => {
-              if (!confirm(`确认删除废弃任务「${j.name}」？所有关联配置和请求记录将被永久删除。`)) return;
-              await api(`/api/jobs/${encodeURIComponent(j.id)}`, { method: "DELETE" });
-              toast("任务已删除。");
-              await reloadOverviewNow();
-            }),
-          },
-          "删除",
-        ),
-    ),
-  );
-}
-
-function controlsTable(rows) {
-  const now = Date.now();
-  return h(
-    "div",
-    { class: "table-wrap" },
-    h(
-      "table",
-      { class: "grid-table" },
-      h(
-        "thead",
-        {},
-        h(
-          "tr",
-          {},
-          h("th", {}, "控制范围 / 模型"),
-          h("th", {}, "并发占用"),
-          h("th", {}, "限流模式"),
-          h("th", { class: "num" }, "派发间隔"),
-          h("th", {}, "冷却与状态"),
-        ),
-      ),
-      h(
-        "tbody",
-        {},
-        ...rows.map(({ name, ctl }) => {
-          const pct = ctl.cap ? Math.min(100, ((ctl.inFlight || 0) / ctl.cap) * 100) : 0;
-          const cooling = ctl.cooldown > now;
-          return h(
-            "tr",
-            {},
-            h("td", {}, h("b", {}, name)),
-            h(
-              "td",
-              { class: "conc" },
-              h(
-                "div",
-                { class: "conc-cell" },
-                h("div", { class: "meter" }, h("span", { style: `width:${pct}%` })),
-                h("span", { class: "mono" }, `${ctl.inFlight || 0} / ${ctl.cap || "?"}`),
-              ),
-            ),
-            h(
-              "td",
-              {},
-              ctl.mode === "adaptive"
-                ? h("span", { class: "tag ok", title: ctl.observed ? `触及 429 时在途 ${ctl.observed}` : null }, `自适应上限 ${ctl.cap}`)
-                : h("span", { class: "tag" }, `探测中 (上限 ${ctl.cap || 64})`),
-            ),
-            h("td", { class: `num ${ctl.interval > 50 ? "cool" : ""}` }, `${ctl.interval || 0} ms`),
-            h(
-              "td",
-              { class: cooling ? "cool" : "muted" },
-              cooling ? `冷却至 ${new Date(ctl.cooldown).toLocaleTimeString()}` : "正常",
-            ),
-          );
-        }),
-      ),
-    ),
-  );
-}
-
-// ───────── 任务详情 ─────────
-async function openJob(id, opts = {}) {
-  state.view = "job";
-  state.jobId = id;
-  state.after = 0;
-  state.cursorStack = [];
-  state.pageNum = 1;
-  state.filter = opts.state || "";
-  state.batchFilter = opts.batch || "";
-  state.itemSearch = "";
-  $("item-search").value = "";
-  state.itemsSig = "";
-  state.chosen.clear();
-  $("bulk-scope").value = "selected";
-  state.jobStream?.close();
-  $("overview").hidden = true;
-  $("detail").hidden = false;
-  $("diagnosis").hidden = true;
-  $("diagnosis").replaceChildren();
-  $("export").href = `/api/jobs/${encodeURIComponent(id)}/export`;
-  state.summary = null;
-  renderSidebar();
-
-  const es = new EventSource(`/api/jobs/${encodeURIComponent(id)}/events`);
-  state.jobStream = es;
-  es.onmessage = (e) => {
-    if (state.jobId !== id) return;
-    renderSummary(JSON.parse(e.data));
-    loadItems().catch(fail);
-  };
-  es.onerror = () => {
-    // 尝试拉一次以获取精确错误（如 Job 已被删除）
-    if (state.jobId === id && !state.summary) {
-      api(`/api/jobs/${encodeURIComponent(id)}`).then(renderSummary).catch((err) => {
-        fail(err);
-        location.hash = "";
-      });
-    }
-  };
-}
-
-function renderSummary(j) {
-  state.summary = j;
-  $("name").textContent = j.name;
-  const st = $("state");
-  st.textContent = label(j.state);
-  st.dataset.s = j.state;
-  updateBanner();
-
-  const metaParts = [
-    h("button", { type: "button", class: "copy-pill", title: "点击复制完整 Job ID", onclick: () => copyText(j.id, "已复制 Job ID") }, `ID: ${j.id.slice(0, 8)}…`),
-    j.submission_key &&
-      h("button", { type: "button", class: "copy-pill", title: "点击复制 submissionKey", onclick: () => copyText(j.submission_key, "已复制 submissionKey") }, `Key: ${j.submission_key}`),
-    h("span", {}, `创建于 ${fmtTime(j.created)}`),
-    h("span", {}, `最近活动 ${ago(j.lastActivity)}`),
-  ];
-  $("job-meta").replaceChildren(...metaParts.filter(Boolean));
-
-  const c = j.counts || {};
-  const total = sum(c);
-  const done = (c.succeeded || 0) + (c.skipped || 0);
-  $("progress-text").textContent = `${total ? Math.round((done / total) * 100) : 0}%`;
-  $("progress-sub").textContent = `${fmtN(done)} / ${fmtN(total)}`;
-  $("progress").replaceChildren(...stackBar(c).children);
-  $("counts").replaceChildren(
-    ...Object.keys(COLORS)
-      .filter((k) => c[k])
-      .map((k) =>
-        h(
-          "button",
-          {
-            type: "button",
-            class: `legend-btn ${state.filter === k ? "active" : ""}`,
-            onclick: () => setFilter(state.filter === k ? "" : k),
-          },
-          h("i", { style: `background:${COLORS[k]}` }),
-          label(k),
-          " ",
-          h("b", {}, fmtN(c[k])),
-        ),
-      ),
-  );
-
-  $("pause").disabled = !["preflight", "running", "preflight_blocked", "needs_attention"].includes(j.state);
-  $("resume").disabled = ["completed", "importing"].includes(j.state);
-  $("delete-job").disabled = (c.running || 0) > 0;
-
-  // 同步批次下拉列表
-  const batches = j.batches || [];
-  if (state.batchFilter && !batches.some((b) => b.batch === state.batchFilter)) {
-    state.batchFilter = "";
-  }
-  $("batch-filter").replaceChildren(
-    h("option", { value: "" }, `全部批次 (${batches.length})`),
-    ...batches.map((b) => h("option", { value: b.batch }, `${b.batch} (${b.config.model})`)),
-  );
-  $("batch-filter").value = state.batchFilter;
-  $("batch-filter").hidden = batches.length <= 1;
-
-  renderDiagnosis(j);
-  renderFilters();
-  renderBatchesTable(j);
-}
-
-function renderDiagnosis(j) {
-  const groups = j.errorGroups || [];
-  const box = $("diagnosis");
-  if (!j.error && !groups.length) {
-    box.hidden = true;
-    box.replaceChildren();
-    return;
-  }
-  box.hidden = false;
-  const children = [
-    h(
-      "div",
-      { class: "diag-head" },
-      h("strong", {}, groups.length ? `异常诊断与快捷修复（共 ${groups.length} 类）` : "任务阻塞异常"),
-      j.state === "preflight_blocked" && h("span", { class: "tag bad" }, "预检失败阻塞，修复或跳过样本后自动继续"),
-    ),
-  ];
-
-  if (groups.length) {
-    children.push(
-      h(
-        "div",
-        { class: "diag-list" },
-        ...groups.map((g) => {
-          const batchObj = (j.batches || []).find((b) => b.batch === g.batch);
-          const rawBody = g.error?.body ? tryJSON(g.error.body) : null;
-          return h(
-            "div",
-            { class: "diag-item" },
-            h(
-              "div",
-              { class: "diag-info" },
-              h(
-                "div",
-                { class: "row" },
-                h("span", { class: "tag" }, g.batch),
-                badge(g.state, "sm"),
-                h("span", { class: "tag bad" }, kindLabel(g.error?.kind)),
-                g.error?.status ? h("span", { class: "tag" }, `HTTP ${g.error.status}`) : null,
-                h("b", {}, `${fmtN(g.count)} 条`),
-              ),
-              h("div", { class: "diag-msg" }, g.error?.message || "未知错误"),
-              rawBody &&
-                h(
-                  "details",
-                  { class: "diag-body" },
-                  h("summary", {}, "查看上游响应详情"),
-                  h("pre", {}, typeof rawBody === "string" ? rawBody : JSON.stringify(rawBody, null, 2)),
-                ),
-            ),
-            h(
-              "div",
-              { class: "row" },
-              h(
-                "button",
-                {
-                  type: "button",
-                  class: "btn sm",
-                  onclick: () => {
-                    state.batchFilter = g.batch;
-                    $("batch-filter").value = g.batch;
-                    setFilter(g.state);
-                    $("items-section").scrollIntoView({ behavior: "smooth" });
-                  },
-                },
-                "筛选查看",
-              ),
-              batchObj &&
-                (() => {
-                  const bc = batchObj.counts || {};
-                  const totalPending = (bc.queued || 0) + (bc.held || 0) + (bc.waiting || 0);
-                  const parts = [
-                    bc.held && `${fmtN(bc.held)} 挂起`,
-                    bc.waiting && `${fmtN(bc.waiting)} 等待`,
-                    bc.queued && `${fmtN(bc.queued)} 排队`,
-                  ]
-                    .filter(Boolean)
-                    .join("、");
-                  return h(
-                    "button",
-                    {
-                      type: "button",
-                      class: "btn sm primary",
-                      onclick: () =>
-                        openConfigModal({
-                          title: `修复批次「${g.batch}」配置`,
-                          scopeText: `将修改批次「${g.batch}」中全部未完成请求（共 ${fmtN(totalPending)} 条：${parts}）的配置并重新预检。`,
-                          config: batchObj.config,
-                          scope: { batch: g.batch },
-                        }),
-                    },
-                    "改配并重试",
-                  );
-                })(),
-            ),
-          );
-        }),
-      ),
-    );
-  } else if (j.error) {
-    children.push(h("div", { class: "diag-msg" }, errMsg(j.error)));
-  }
-  box.replaceChildren(...children);
-}
-
-function renderFilters() {
-  const c = state.summary?.counts || {};
-  $("filters").replaceChildren(
-    ...FILTERS.filter((f) => !f || c[f] || f === state.filter).map((f) =>
-      h(
-        "button",
-        {
-          type: "button",
-          class: "tab",
-          role: "tab",
-          "aria-selected": String(state.filter === f),
-          onclick: () => setFilter(f),
-        },
-        f ? label(f) : "全部",
-        h("em", {}, fmtN(f ? c[f] : sum(c))),
-      ),
-    ),
-  );
-}
-
-function configChips(cfg) {
-  const chips = [];
-  if (cfg.protocol) chips.push(`协议:${cfg.protocol}`);
-  if (cfg.thinking !== undefined) {
-    const t = typeof cfg.thinking === "string" ? cfg.thinking : cfg.thinking?.enabled === false ? "off" : `budget:${cfg.thinking?.budget || cfg.thinking?.effort || "on"}`;
-    chips.push(`thinking:${t}`);
-  }
-  if (cfg.maxOutputTokens !== undefined) chips.push(`maxTok:${cfg.maxOutputTokens}`);
-  if (cfg.temperature !== undefined) chips.push(`temp:${cfg.temperature}`);
-  if (cfg.logprobs) chips.push(`logprobs${cfg.topLogprobs != null ? `:${cfg.topLogprobs}` : ""}`);
-  if (cfg.questions) chips.push(`${Object.keys(cfg.questions).length}道决策题`);
-  return chips.map((c) => h("span", { class: "tag" }, c));
-}
-
-function nativeBatchCell(job, cfg) {
-  const remotes = (job.nativeBatches || []).filter(b => b.config === cfg.id);
-  const open = remotes.filter(b => ["pending", "creating", "uncertain"].includes(b.phase));
-  const actionButton = (b, action, text) => h("button", {
-    class: "btn sm", type: "button", onclick: guard(async () => {
-      const body = { action };
-      if (action === "cancel" && !confirm("暂停这个 Job 的新提交，并请求取消此远端分片？其他在途分片继续执行，已执行部分仍可能计费。")) return;
-      if (action === "attach") {
-        body.remoteId = prompt("请在供应商控制台核对任务后，输入对应的远端 Batch ID")?.trim();
-        if (!body.remoteId) return;
-      }
-      if (action === "abandon" && !confirm("已在平台核对？放弃关联会停止回收该分片，保留条目供人工处理。远端可能仍然执行，重试可能重复计费。")) return;
-      await post("/api/jobs/" + job.id + "/native-batches/" + b.id, body);
-      toast("已记录操作，请等待状态更新");
-    }),
-  }, text);
-  const line = b => {
-    const pending = b.phase === "pending";
-    const recover = b.phase === "uncertain" || (pending && b.error);
-    const name = b.remote_id || "llm-req-" + b.id;
-    return h("div", { style: "margin-top:6px;max-width:310px;white-space:normal;overflow-wrap:anywhere" },
-      h("div", { class: "row" },
-        h("button", { type: "button", class: "copy-pill", title: name, onclick: () => copyText(name) },
-          name.slice(0, 16) + (name.length > 16 ? "…" : "")),
-        h("span", { class: "mono" }, b.total + " 条 · " + (pending && b.cancel ? "取消中" : b.status || label(b.phase)))),
-      b.error && h("div", { class: "cool" }, b.error.message),
-      h("div", { class: "row", style: "margin-top:4px" },
-        pending && actionButton(b, "poll", "查询"),
-        pending && !b.cancel && actionButton(b, "cancel", "取消分片"),
-        recover && actionButton(b, "attach", "关联 ID"),
-        recover && actionButton(b, "abandon", "放弃关联")));
-  };
-  const history = remotes.filter(b => !open.includes(b));
-  return h("td", { style: "min-width:190px" },
-    h("div", { class: "muted" }, "原生 Batch · 在途 " + open.length + " / 共 " + remotes.length),
-    ...open.map(line),
-    history.length > 0 && h("details", {}, h("summary", {}, "历史分片"), ...history.map(line)));
-}
-
-function renderBatchesTable(j) {
-  const batches = j.batches || [];
-  const allControls = controls();
-  const now = Date.now();
-
-  if (!batches.length) {
-    $("providers").replaceChildren(h("p", { class: "empty-row" }, "暂无批次配置"));
-    return;
-  }
-
-  const rows = batches.map((b) => {
-    const cfg = b.config || {};
-    const c = b.counts || {};
-    const u = b.usage || {};
-    const total = sum(c);
-    const done = (c.succeeded || 0) + (c.skipped || 0);
-    const pendingEdit = (c.queued || 0) + (c.held || 0) + (c.waiting || 0);
-    const ctlKey = cfg.provider === "opencode" ? `opencode:${cfg.model}` : cfg.provider;
-    const ctl = allControls[ctlKey] || {};
-    const pct = ctl.cap ? Math.min(100, ((ctl.inFlight || 0) / ctl.cap) * 100) : 0;
-    const cooling = ctl.cooldown > now;
-
-    const costIncomplete = u.attempts > 0 && u.costAttempts < u.attempts;
-    const tokIncomplete = u.attempts > 0 && u.tokenAttempts < u.attempts;
-    const totalTok = (u.inputTokens || 0) + (u.outputTokens || 0);
-
-    return h(
-      "tr",
-      {},
-      h(
-        "td",
-        { class: "batch-col" },
+  metrics($("stats"), context.totals, null, context);
+  $("list-title").replaceChildren(query ? "搜索结果" : "模型进度", h("span", {}, fmtN(matches.length)));
+  const key = JSON.stringify([task, matches, allDays, query, data.hiddenCount]);
+  if (key !== lastList) {
+    lastList = key;
+    arrange($("list"), matches, (j, old) => {
+      const signature = JSON.stringify([task, j]);
+      if (old?.signature === signature) return old;
+      const c = j.counts;
+      const reason = c.held
+        ? `${j.topError?.kind && j.topError.count === c.held && !c.waiting ? kindLabel(j.topError.kind) : "待处理"} · ${fmtN(c.held)} 条`
+        : c.waiting
+          ? `${fmtN(c.waiting)} 条等待重试`
+          : null;
+      const cost =
+        j.unknown && !j.spent && !j.billedAttempts
+          ? "费用未知"
+          : (j.estimated ? "≈ " : "") + money(jobCost(j));
+      const row =
+        old ||
         h(
           "div",
-          { class: "batch-name" },
-          h("b", {}, b.batch),
-          b.checked
-            ? h("span", { class: "tag ok" }, cfg.execution === "batch" ? "Batch · 已本地检查" : "✓ 已预检")
-            : h("span", { class: "tag wait" }, "⏳ 待预检"),
-        ),
-        h(
-          "div",
-          { class: "batch-chips" },
-          h("span", { class: "tag" }, `${cfg.provider} · ${cfg.model}`),
-          ...configChips(cfg),
-        ),
-      ),
-      h(
-        "td",
-        {
-          style: "min-width:150px;cursor:pointer",
-          title: "点击按此批次筛选请求明细",
-          onclick: () => {
-            state.batchFilter = b.batch;
-            $("batch-filter").value = b.batch;
-            setFilter(c.held ? "held" : "");
-            $("items-section").scrollIntoView({ behavior: "smooth" });
-          },
-        },
-        stackBar(c, "mini"),
-        h(
-          "div",
-          { class: "row", style: "justify-content:space-between;margin-top:4px;font-size:11.5px" },
-          h("span", { class: "muted mono" }, `${fmtN(done)}/${fmtN(total)}`),
-          c.held ? h("span", { class: "tag bad" }, `${c.held} 挂起`) : null,
-        ),
-      ),
-      cfg.execution === "batch" ? nativeBatchCell(j, b) : h(
-        "td",
-        { class: "conc" },
-        h(
-          "div",
-          { class: "conc-cell" },
-          h("div", { class: "meter" }, h("span", { style: `width:${pct}%` })),
-          h("span", { class: "mono" }, `${ctl.inFlight || 0} / ${ctl.cap || "?"}`),
-        ),
-        h(
-          "div",
-          { class: cooling ? "cool" : "muted", style: "font-size:11.5px;margin-top:2px" },
-          `${ctl.interval || 0} ms · ${
-            cooling
-              ? `冷却至 ${new Date(ctl.cooldown).toLocaleTimeString()}`
-              : ctl.mode === "adaptive"
-                ? "自适应"
-                : "探测中"
-          }`,
-        ),
-      ),
-      h("td", { class: "num" }, fmtDuration(u.avgDurationMs)),
-      h(
-        "td",
-        {
-          class: "num",
-          title: costIncomplete ? `仅 ${u.costAttempts}/${u.attempts} 次尝试返回金额` : null,
-        },
-        u.costAttempts ? money(u.cost) + (costIncomplete ? " *" : "") : "—",
-      ),
-      h(
-        "td",
-        {
-          class: "num",
-          title: tokIncomplete
-            ? `仅 ${u.tokenAttempts}/${u.attempts} 次返回 Token（入 ${fmtN(u.inputTokens)} / 出 ${fmtN(u.outputTokens)}）`
-            : `输入 ${fmtN(u.inputTokens)} / 输出 ${fmtN(u.outputTokens)}`,
-        },
-        u.tokenAttempts
-          ? `${fmtCompact(u.inputTokens)} / ${fmtCompact(u.outputTokens)}${tokIncomplete ? " *" : ""}`
-          : totalTok
-            ? `${fmtCompact(u.inputTokens)} / ${fmtCompact(u.outputTokens)}`
-            : "—",
-      ),
-      h(
-        "td",
-        { class: "num" },
-        h(
-          "button",
-          {
-            type: "button",
-            class: "btn sm",
-            disabled: pendingEdit === 0,
-            title: pendingEdit === 0 ? "该批次无待执行或异常条目" : "修改该批次未完成请求的配置",
-            onclick: () =>
-              openConfigModal({
-                title: `修改批次「${b.batch}」配置`,
-                scopeText: `将更新批次「${b.batch}」中所有未成功/非执行中（共 ${fmtN(pendingEdit)} 条）的配置。`,
-                config: cfg,
-                scope: { batch: b.batch },
-              }),
-          },
-          "修改配置",
-        ),
-      ),
-    );
-  });
-
-  $("providers").replaceChildren(
-    h(
-      "div",
-      { class: "table-wrap" },
-      h(
-        "table",
-        { class: "grid-table" },
-        h(
-          "thead",
-          {},
-          h(
-            "tr",
-            {},
-            h("th", {}, "批次 / 模型配置"),
-            h("th", {}, "批次进度"),
-            h("th", {}, "并发 / 远端批次"),
-            h("th", { class: "num" }, "平均耗时"),
-            h("th", { class: "num" }, "费用"),
-            h("th", { class: "num" }, "Token (入 / 出)"),
-            h("th", { class: "num" }, "操作"),
-          ),
-        ),
-        h("tbody", {}, ...rows),
-      ),
-    ),
-  );
-}
-
-// ───────── 请求明细 ─────────
-function resetPagination() {
-  state.itemsSig = "";
-  state.after = 0;
-  state.cursorStack = [];
-  state.pageNum = 1;
-  state.chosen.clear();
-  $("bulk-scope").value = "selected";
-}
-
-function setFilter(f) {
-  state.filter = f;
-  resetPagination();
-  renderFilters();
-  if (state.summary) renderSummaryCountsActive();
-  loadItems().catch(fail);
-}
-
-function renderSummaryCountsActive() {
-  for (const btn of $("counts").querySelectorAll(".legend-btn")) {
-    btn.classList.toggle("active", btn.textContent.includes(label(state.filter)) && Boolean(state.filter));
-  }
-}
-
-$("batch-filter").onchange = () => {
-  state.batchFilter = $("batch-filter").value;
-  resetPagination();
-  loadItems().catch(fail);
-};
-
-let searchTimer = null;
-$("item-search").oninput = () => {
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => {
-    state.itemSearch = $("item-search").value.trim();
-    resetPagination();
-    loadItems().catch(fail);
-  }, 240);
-};
-
-async function loadItems() {
-  if (!state.jobId) return;
-  const { jobId, after, filter, batchFilter, itemSearch } = state;
-  const qs = new URLSearchParams({ after: String(after) });
-  if (filter) qs.set("state", filter);
-  if (batchFilter) qs.set("batch", batchFilter);
-  if (itemSearch) qs.set("q", itemSearch);
-
-  const page = await api(`/api/jobs/${encodeURIComponent(jobId)}/items?${qs}`);
-  if (
-    jobId !== state.jobId ||
-    after !== state.after ||
-    filter !== state.filter ||
-    batchFilter !== state.batchFilter ||
-    itemSearch !== state.itemSearch
-  )
-    return;
-
-  state.rows = page;
-  $("prev").disabled = state.cursorStack.length === 0;
-  $("next").disabled = page.length < PAGE_SIZE;
-  $("first").disabled = state.after === 0;
-  $("page-info").textContent = `第 ${state.pageNum} 页 · ${page.length} 条`;
-
-  const sig = JSON.stringify(page);
-  if (sig === state.itemsSig) {
-    updateBulk();
-    return;
-  }
-  state.itemsSig = sig;
-  const eligible = new Set(page.filter((r) => ACTIONABLE.has(r.state)).map((r) => r.id));
-  for (const id of state.chosen) if (!eligible.has(id)) state.chosen.delete(id);
-  $("items-empty").hidden = page.length > 0;
-  $("items").replaceChildren(...page.map(itemRow));
-  updateBulk();
-}
-
-function itemRow(r) {
-  const checkbox = h("input", {
-    type: "checkbox",
-    disabled: !ACTIONABLE.has(r.state),
-    checked: state.chosen.has(r.id),
-    "aria-label": `选择 ${r.query_id}`,
-    dataset: { itemId: r.id },
-    onchange: () => {
-      checkbox.checked ? state.chosen.add(r.id) : state.chosen.delete(r.id);
-      updateBulk();
-    },
-  });
-
-  const multiBatch = (state.summary?.batches?.length || 0) > 1;
-  const queryCell = h(
-    "td",
-    { class: "id" },
-    h("div", {}, r.query_id),
-    multiBatch && r.batch ? h("span", { class: "tag", style: "margin-top:3px" }, r.batch) : null,
-  );
-
-  const stateCell = h(
-    "td",
-    {},
-    h(
-      "div",
-      { class: "row", style: "gap:4px" },
-      badge(r.state),
-      r.contentFiltered ? h("span", { class: "tag wait" }, "审核拦截") : null,
-      r.manualRefusal ? h("span", { class: "tag" }, "人工拒答") : null,
-    ),
-  );
-
-  const attemptCell = h(
-    "td",
-    { title: "限流/未发送不计入尝试次数" },
-    h("div", { class: "mono" }, `${r.attempts}/3`, r.durationMs != null ? h("small", {}, ` · ${fmtDuration(r.durationMs)}`) : null),
-    r.free_failures ? h("small", {}, `限流/未发 ${r.free_failures}`) : null,
-  );
-
-  const tokStr =
-    r.inputTokens != null || r.outputTokens != null
-      ? `${fmtN(r.inputTokens)} / ${fmtN(r.outputTokens)}`
-      : null;
-  const costStr = r.cost != null ? `${r.currency || ""} ${Number(r.cost).toFixed(5)}`.trim() : null;
-  const usageCell = h(
-    "td",
-    { class: "num" },
-    tokStr ? h("div", { class: "mono", style: "font-size:12px" }, tokStr) : h("span", { class: "muted" }, "—"),
-    costStr ? h("small", { class: "mono" }, costStr) : null,
-  );
-
-  let previewNode;
-  if (r.error) {
-    const eo = errObj(r.error);
-    previewNode = h(
-      "div",
-      {},
-      h("div", { class: "preview-err" }, `[${kindLabel(eo?.kind)}] ${eo?.message || r.error}`),
-      r.state === "waiting" ? h("div", { class: "preview-wait" }, `下次重试：${fmtTime(r.next)}`) : null,
-    );
-  } else if (r.preview) {
-    previewNode = h(
-      "div",
-      {},
-      r.hasReasoning ? h("span", { class: "tag", style: "margin-bottom:3px" }, "含思考过程") : null,
-      h("div", { class: "preview-text", title: r.preview }, r.preview),
-    );
-  } else {
-    previewNode = h("span", { class: "muted" }, "—");
-  }
-
-  return h(
-    "tr",
-    {},
-    h("td", { class: "chk" }, checkbox),
-    queryCell,
-    stateCell,
-    attemptCell,
-    usageCell,
-    h("td", { class: "preview" }, previewNode),
-    h(
-      "td",
-      { class: "num" },
-      h(
-        "button",
-        {
-          type: "button",
-          class: "btn sm",
-          onclick: guard(() => openItem(r.id)),
-        },
-        ACTIONABLE.has(r.state) ? "处置" : "详情",
-      ),
-    ),
-  );
-}
-
-function updateBulk() {
-  const eligible = state.rows.filter((r) => ACTIONABLE.has(r.state));
-  const filteredScope = ACTIONABLE.has(state.filter);
-  $("bulk").hidden = !eligible.length && !state.chosen.size && !filteredScope;
-  $("bulk-filtered-option").disabled = !filteredScope;
-  $("bulk-filtered-option").textContent = state.batchFilter && filteredScope
-    ? `批次「${state.batchFilter}」的「${label(state.filter)}」全部`
-    : filteredScope
-      ? `当前「${label(state.filter)}」全部（跨页）`
-      : "当前筛选全部（跨页）";
-
-  if (!filteredScope && $("bulk-scope").value === "filtered") $("bulk-scope").value = "selected";
-  $("selected-count").textContent = `已选 ${state.chosen.size} 条`;
-
-  const all = $("select-page");
-  all.disabled = !eligible.length;
-  all.checked = eligible.length > 0 && eligible.every((r) => state.chosen.has(r.id));
-  all.indeterminate = state.chosen.size > 0 && !all.checked;
-
-  const isFiltered = $("bulk-scope").value === "filtered";
-  const hasSelection = isFiltered ? filteredScope : state.chosen.size > 0;
-  // bulkAction (retry/skip) 不支持按 batch 过滤，仅在未选 batchFilter 或按 ids 时可用
-  const canRetrySkip = !state.bulkBusy && hasSelection && !(isFiltered && state.batchFilter);
-  const canBatchOps = !state.bulkBusy && hasSelection;
-
-  $("bulk-retry").disabled = $("bulk-skip").disabled = !canRetrySkip;
-  $("bulk-retry").title = $("bulk-skip").title =
-    isFiltered && state.batchFilter ? "按批次筛选时请勾选条目，或在批次表中操作" : "";
-  $("bulk-patch").disabled = $("bulk-refuse").disabled = !canBatchOps;
-}
-
-$("select-page").onchange = () => {
-  for (const r of state.rows.filter((r) => ACTIONABLE.has(r.state)))
-    $("select-page").checked ? state.chosen.add(r.id) : state.chosen.delete(r.id);
-  for (const box of $("items").querySelectorAll("input[data-item-id]"))
-    box.checked = state.chosen.has(Number(box.dataset.itemId));
-  updateBulk();
-};
-$("bulk-scope").onchange = updateBulk;
-
-for (const action of ["retry", "skip"]) {
-  $(`bulk-${action}`).onclick = guard(async () => {
-    const jobId = state.jobId;
-    const filtered = $("bulk-scope").value === "filtered";
-    const n = filtered ? state.summary.counts[state.filter] || 0 : state.chosen.size;
-    const verb = action === "retry" ? "重试（可能再次计费）" : "跳过";
-    if (!confirm(`确认批量${verb} ${n} 条请求？`)) return;
-    const body = filtered ? { action, state: state.filter } : { action, ids: [...state.chosen] };
-    state.bulkBusy = true;
-    updateBulk();
-    try {
-      const result = await post(`/api/jobs/${encodeURIComponent(jobId)}/items/bulk`, body);
-      if (jobId !== state.jobId) return;
-      state.chosen.clear();
-      toast(`已批量${action === "retry" ? "重试" : "跳过"} ${result.count} 条，保留原始尝试历史。`);
-      await refreshJob();
-    } finally {
-      state.bulkBusy = false;
-      updateBulk();
-    }
-  });
-}
-
-$("bulk-refuse").onclick = guard(async () => {
-  const jobId = state.jobId;
-  const filtered = $("bulk-scope").value === "filtered";
-  const batchObj = state.batchFilter && state.summary?.batches?.find((b) => b.batch === state.batchFilter);
-  const n = filtered
-    ? batchObj
-      ? batchObj.counts[state.filter] || 0
-      : state.summary?.counts[state.filter] || 0
-    : state.chosen.size;
-  if (!confirm(`确认将 ${n} 条请求批量标记为拒答并算作成功？（不会重发请求，保留原始历史）`)) return;
-  const body = filtered
-    ? { action: "refuse", state: state.filter, ...(state.batchFilter ? { batch: state.batchFilter } : {}) }
-    : { action: "refuse", ids: [...state.chosen] };
-  state.bulkBusy = true;
-  updateBulk();
-  try {
-    const result = await post(`/api/jobs/${encodeURIComponent(jobId)}/batch-ops`, body);
-    if (jobId !== state.jobId) return;
-    state.chosen.clear();
-    toast(`已批量标记拒答 ${result.count} 条。`);
-    await refreshJob();
-  } finally {
-    state.bulkBusy = false;
-    updateBulk();
-  }
-});
-
-$("bulk-patch").onclick = guard(async () => {
-  const filtered = $("bulk-scope").value === "filtered";
-  const batches = state.summary?.batches || [];
-  let initialConfig = batches[0]?.config || {};
-  let scope;
-  let scopeText;
-
-  if (filtered) {
-    const bObj = state.batchFilter ? batches.find((b) => b.batch === state.batchFilter) : null;
-    if (bObj) initialConfig = bObj.config;
-    const count = bObj ? bObj.counts[state.filter] || 0 : state.summary?.counts[state.filter] || 0;
-    scope = { state: state.filter, ...(state.batchFilter ? { batch: state.batchFilter } : {}) };
-    scopeText = state.batchFilter
-      ? `将修改批次「${state.batchFilter}」中状态为「${label(state.filter)}」的 ${fmtN(count)} 条请求配置。`
-      : `将修改当前「${label(state.filter)}」全部 ${fmtN(count)} 条请求的配置。`;
-  } else {
-    const ids = [...state.chosen];
-    const firstRow = state.rows.find((r) => r.id === ids[0]);
-    const matchedBatch = firstRow && batches.find((b) => b.batch === firstRow.batch);
-    if (matchedBatch) initialConfig = matchedBatch.config;
-    const multi = new Set(ids.map((id) => state.rows.find((r) => r.id === id)?.batch).filter(Boolean)).size > 1;
-    scope = { ids };
-    scopeText = `将修改已勾选的 ${ids.length} 条请求配置${multi ? "（提示：所选条目跨越多个批次，提交后将统一应用此配置）" : ""}。`;
-  }
-
-  openConfigModal({
-    title: "批量修改配置",
-    scopeText,
-    config: initialConfig,
-    scope,
-  });
-});
-
-$("first").onclick = () => {
-  resetPagination();
-  loadItems().catch(fail);
-};
-$("prev").onclick = () => {
-  if (!state.cursorStack.length) return;
-  state.chosen.clear();
-  state.itemsSig = "";
-  state.after = state.cursorStack.pop();
-  state.pageNum = Math.max(1, state.pageNum - 1);
-  loadItems().catch(fail);
-};
-$("next").onclick = () => {
-  if (state.rows.length < PAGE_SIZE) return;
-  state.chosen.clear();
-  state.itemsSig = "";
-  state.cursorStack.push(state.after);
-  state.after = state.rows.at(-1).id;
-  state.pageNum++;
-  loadItems().catch(fail);
-};
-
-async function refreshJob() {
-  if (!state.jobId) return;
-  state.itemsSig = "";
-  renderSummary(await api(`/api/jobs/${encodeURIComponent(state.jobId)}`));
-  await loadItems();
-}
-
-// ───────── 快捷配置联动器（单条 & 批量共用） ─────────
-function bindConfigEditor({ jsonEl, modelEl, modeEl, thinkingEl, maxEl, tempEl, presetContainer }) {
-  const isSystemOneCfg = (cfg) =>
-    cfg?.provider === "opencode" && (cfg?.protocol === "systemone" || SYSTEMONE_MODELS.has(cfg?.model));
-
-  function syncToInputs() {
-    let cfg;
-    try { cfg = JSON.parse(jsonEl.value); } catch { return; }
-    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return;
-    const sysOne = isSystemOneCfg(cfg);
-    modeEl.disabled = sysOne;
-    modeEl.value = cfg.execution || "online";
-    thinkingEl.disabled = sysOne;
-    maxEl.disabled = sysOne;
-    tempEl.disabled = sysOne;
-    for (const btn of presetContainer.querySelectorAll("button")) btn.disabled = sysOne;
-
-    modelEl.value = cfg.model ?? "";
-    if (cfg.thinking === undefined) thinkingEl.value = "__default__";
-    else if (typeof cfg.thinking === "string" && [...thinkingEl.options].some((o) => o.value === cfg.thinking))
-      thinkingEl.value = cfg.thinking;
-    else thinkingEl.value = "__custom__";
-
-    maxEl.value = cfg.maxOutputTokens ?? "";
-    tempEl.value = cfg.temperature ?? "";
-  }
-
-  function applyPatch(updater) {
-    let cfg;
-    try { cfg = JSON.parse(jsonEl.value); } catch {
-      toast("当前配置 JSON 格式有误，请先修正 JSON", "error");
-      return;
-    }
-    updater(cfg);
-    jsonEl.value = JSON.stringify(cfg, null, 2);
-    syncToInputs();
-  }
-
-  modeEl.onchange = () => applyPatch(c => {
-    if (modeEl.value === "batch") {
-      c.execution = "batch";
-      if (c.stream === true) delete c.stream;
-    } else {
-      delete c.execution;
-      delete c.batchSize;
-    }
-  });
-  modelEl.oninput = () => applyPatch((c) => { c.model = modelEl.value.trim(); });
-  thinkingEl.onchange = () =>
-    applyPatch((c) => {
-      if (thinkingEl.value === "__default__") delete c.thinking;
-      else if (thinkingEl.value !== "__custom__") c.thinking = thinkingEl.value;
-    });
-  maxEl.oninput = () =>
-    applyPatch((c) => {
-      if (maxEl.value === "") delete c.maxOutputTokens;
-      else c.maxOutputTokens = Number(maxEl.value);
-    });
-  tempEl.oninput = () =>
-    applyPatch((c) => {
-      if (tempEl.value === "") delete c.temperature;
-      else c.temperature = Number(tempEl.value);
-    });
-  presetContainer.onclick = (e) => {
-    const btn = e.target.closest("button[data-val]");
-    if (!btn || btn.disabled) return;
-    const val = Number(btn.dataset.val);
-    maxEl.value = String(val);
-    applyPatch((c) => { c.maxOutputTokens = val; });
-  };
-  jsonEl.oninput = syncToInputs;
-
-  return { syncToInputs };
-}
-
-const itemEditor = bindConfigEditor({
-  jsonEl: $("config"),
-  modelEl: $("item-cfg-model"),
-  modeEl: $("item-cfg-mode"),
-  thinkingEl: $("item-cfg-thinking"),
-  maxEl: $("item-cfg-max"),
-  tempEl: $("item-cfg-temp"),
-  presetContainer: document.querySelector('.preset-row[data-target="item"]'),
-});
-
-const batchEditor = bindConfigEditor({
-  jsonEl: $("cfg-json"),
-  modelEl: $("batch-cfg-model"),
-  modeEl: $("batch-cfg-mode"),
-  thinkingEl: $("batch-cfg-thinking"),
-  maxEl: $("batch-cfg-max"),
-  tempEl: $("batch-cfg-temp"),
-  presetContainer: document.querySelector('.preset-row[data-target="batch"]'),
-});
-
-// ───────── 单条详情与处置 ─────────
-function renderDecisionTable(decision) {
-  const answers = decision?.answers;
-  if (!answers || typeof answers !== "object") return null;
-  const rows = Object.entries(answers).map(([qid, ans]) => {
-    const probs = Object.entries(ans.probabilities || {}).sort((a, b) => b[1] - a[1]);
-    return h(
-      "tr",
-      {},
-      h("td", { class: "mono" }, qid),
-      h("td", {}, h("span", { class: "badge", dataset: { s: "completed" } }, ans.choice || "—")),
-      h("td", { class: "num mono" }, ans.confidence != null ? `${(ans.confidence * 100).toFixed(1)}%` : "—"),
-      h(
-        "td",
-        {},
-        h(
-          "div",
-          { class: "prob-bar-wrap" },
-          ...probs.map(([opt, p]) =>
-            h(
-              "span",
-              { class: `prob-pill ${opt === ans.choice ? "picked" : ""}` },
-              opt,
-              h("b", {}, `${(p * 100).toFixed(1)}%`),
-            ),
-          ),
-        ),
-      ),
-    );
-  });
-
-  return h(
-    "div",
-    { class: "decision-table" },
-    h(
-      "table",
-      {},
-      h("thead", {}, h("tr", {}, h("th", {}, "题目 ID"), h("th", {}, "选择"), h("th", { class: "num" }, "置信度"), h("th", {}, "选项概率分布"))),
-      h("tbody", {}, ...rows),
-    ),
-  );
-}
-
-function renderLogprobs(logprobs) {
-  const content = logprobs?.content;
-  if (!Array.isArray(content) || !content.length) return null;
-  return h(
-    "details",
-    {},
-    h("summary", {}, `Token 对数概率可视化（共 ${content.length} tokens）`),
-    h(
-      "div",
-      { class: "logprobs-flow" },
-      ...content.map((entry) => {
-        const prob = Math.exp(entry.logprob ?? 0);
-        const pct = (prob * 100).toFixed(1);
-        const hueColor = prob >= 0.8 ? "var(--ok)" : prob >= 0.4 ? "var(--wait)" : "var(--bad)";
-        const alpha = Math.round((1 - Math.min(0.95, prob)) * 28 + 6);
-        const topList = (entry.top_logprobs || [])
-          .slice(0, 5)
-          .map((t) => `${JSON.stringify(t.token)}: ${(Math.exp(t.logprob) * 100).toFixed(1)}% (${t.logprob.toFixed(3)})`)
-          .join("\n");
-        const tip = `Token: ${JSON.stringify(entry.token)}\n概率: ${pct}% (logprob ${Number(entry.logprob).toFixed(4)})${topList ? `\n\nTop 候选:\n${topList}` : ""}`;
-        return h(
-          "span",
-          {
-            class: "lp-tok",
-            style: `background:color-mix(in srgb, ${hueColor} ${alpha}%, transparent)`,
-            title: tip,
-          },
-          entry.token === "\n" ? "↵\n" : entry.token,
+          { class: "job" },
+          h("a", { class: "job-title", href: jobLink(j) }),
+          h("div", { class: "job-state" }),
+          h("div", { class: "progress" }, h("div"), stackBar(c)),
+          h("div", { class: "job-cost" }),
+          icon("right"),
         );
-      }),
+      const [title, status, progress, amount] = row.children;
+      row.dataset.problem = attention(j);
+      const provider = (j.providers || []).map(providerName).join(" / ");
+      const models = [!j.taskId && j.models.join(" / "), provider].filter(Boolean).join(" · ");
+      if (title.firstChild?.title !== j.name || title.lastChild?.title !== models) {
+        title.replaceChildren(
+          h("b", { class: "ellipsis", title: j.name }, j.name),
+          h(
+            "small",
+            { class: "job-model", title: models },
+            family(j.models[0], j.providers?.[0]),
+            h("span", { class: "ellipsis" }, models),
+          ),
+        );
+      }
+      if (j.budgetRisk) {
+        status.replaceChildren(
+          button(
+            j.budgetRisk.next == null ? "费用未知" : "预计超支",
+            () => reviewBudgetRisk(j.id),
+            "btn sm risk-action",
+          ),
+        );
+      } else if (c.held) {
+        const action = button(
+          "处理 " + fmtN(c.held) + " 条",
+          () => intervene(j.id),
+          "btn sm attention-action",
+        );
+        action.setAttribute("aria-label", "处理 " + j.name + " 的 " + fmtN(c.held) + " 条异常");
+        status.replaceChildren(action);
+        if (watching(j)) status.append(h("small", {}, "运行中"));
+      } else if (j.taskBudget?.blocked && j.state === "paused" && !settled(j)) {
+        status.replaceChildren(jobBadge(j));
+      } else if (j.budgetBlocked && j.state === "paused" && !settled(j)) {
+        status.replaceChildren(
+          button(
+            "调整预算",
+            async () => {
+              const summary = await api(path(j.id));
+              if (!state.jobId && !inSettings) editBudget(summary);
+            },
+            "btn sm attention-action",
+          ),
+        );
+      } else status.replaceChildren(jobBadge(j));
+      progress.firstChild.replaceChildren(
+        fmtN(done(c)) + " / " + fmtN(sum(c)),
+        h("span", {}, progressLabel(percent(c))),
+      );
+      if (old) updateStack(progress.lastChild, c);
+      amount.title = coverage(j);
+      amount.replaceChildren(
+        cost,
+        h(
+          "small",
+          { class: c.held ? "bad" : "" },
+          reason || (j.summaryOnly ? "仅摘要" : ago(j.lastActivity)),
+        ),
+      );
+      row.signature = signature;
+      return row;
+    });
+    if (!matches.length)
+      $("list").append(h("div", { class: "empty" }, query ? "没有匹配的模型" : "评测任务不存在或已删除"));
+  }
+}
+function renderJob(j, force = false) {
+  if (!j) {
+    location.hash = "overview";
+    return;
+  }
+  if (j.id !== state.jobId) return;
+  state.summary = j;
+  $("detail").hidden = $("job-tools").hidden = false;
+  $("title").textContent = $("title").title = j.name;
+  document.title = [j.name, j.taskName, "Parallax"].filter(Boolean).join(" · ");
+  $("status").replaceChildren(jobBadge(j));
+  const pending = j.counts.queued || j.counts.waiting;
+  const sample = j.single;
+  $("export").hidden = !!j.summaryOnly;
+  $("data-toolbar").hidden = !!j.summaryOnly;
+  if (j.summaryOnly) {
+    $("requests").hidden = true;
+    $("models").hidden = false;
+  }
+  $("pause").hidden =
+    !watching(j) &&
+    !["preflight_blocked", "needs_attention"].includes(j.state) &&
+    sample?.state !== "pending" &&
+    !(sample?.state === "running" && sample.autoContinue);
+  $("one").hidden =
+    j.state !== "paused" ||
+    !!j.counts.running ||
+    sampling(j) ||
+    !j.batches.some((b) => b.counts.queued && b.config.execution !== "batch");
+  $("resume").hidden =
+    !settled(j) &&
+    (sampling(j) ||
+      j.state === "completed" ||
+      j.state === "importing" ||
+      (!pending && !j.counts.held && !j.nativeBatches.some((b) => b.error)) ||
+      (watching(j) && !j.counts.waiting) ||
+      (!pending && j.counts.held && !j.errorGroups.some((g) => g.error.kind === "auth")));
+  $("resume").replaceChildren(
+    icon(settled(j) ? "check" : "play"),
+    settled(j) ? "完成任务" : watching(j) ? "解除等待" : "全量运行",
+  );
+  $("resume").disabled = $("one").disabled = !!general().fatal || (!settled(j) && !!blocked(j));
+  const metaKey = JSON.stringify([
+    j.id,
+    j.taskName,
+    j.taskBudget?.currency,
+    j.taskBudget?.limit,
+    j.summaryOnly,
+    j.batches.map((b) => [
+      b.config.provider,
+      b.config.model,
+      b.config.thinking,
+      b.config.execution,
+      b.config.maxOutputTokens,
+    ]),
+  ]);
+  if ($("meta").signature !== metaKey) {
+    $("meta").signature = metaKey;
+    $("meta").replaceChildren(
+      ...configStrip(j, () =>
+        j.summaryOnly ? $("models").scrollIntoView({ block: "start" }) : switchPanel("models", true),
+      ),
+      button(j.id.slice(0, 8), () => copyText(j.id), "link identity-id", "copy"),
+    );
+  }
+  metrics($("job-stats"), j, j.id);
+  renderDiagnosis(j);
+  renderModels(j);
+  renderSample(j).catch(fail);
+  analytics(j, j.summaryOnly ? null : showRequests);
+  if (!$("requests").hidden) requests(j, force);
+}
+async function removeJob(j) {
+  if (!(await changeJob(j))) return;
+  $("sheet").close();
+  if (state.jobId === j.id) location.hash = "overview";
+  connect();
+}
+function renderDiagnosis(j) {
+  const nodes = [];
+  const line = (text, action, tone = "") =>
+    h(
+      "div",
+      { class: "notice " + tone },
+      icon(tone === "bad" ? "attention" : "clock"),
+      h("span", {}, text),
+      action,
+    );
+  if (j.summaryOnly) {
+    $("diagnosis").replaceChildren(
+      h(
+        "div",
+        { class: "record-note" },
+        icon("disk"),
+        "仅保留任务摘要 · 明细已于 " + fmtTime(j.summaryAt) + " 清除",
+      ),
+    );
+    return;
+  }
+  if (j.cleanupAt)
+    nodes.push(
+      h(
+        "div",
+        { class: "record-note" },
+        icon("clock"),
+        "明细将于 " + fmtTime(j.cleanupAt) + " 清除",
+        h("a", { href: "#settings/storage", class: "link" }, "存储管理"),
+      ),
+    );
+  if (j.single?.autoContinue && sampling(j))
+    nodes.push(
+      line(
+        "单条通过后将自动全量运行",
+        button(
+          "取消自动运行",
+          async () => {
+            await post(path(j.id) + "/pause");
+            refresh();
+          },
+          "btn sm",
+        ),
+      ),
+    );
+  if (!j.taskBudget && j.budget.limit == null && j.budget.unknown > 0 && j.state !== "completed")
+    nodes.push(line("部分费用未知 · 未设置预算，运行不受限制", button("设置价格", editBudget, "btn sm")));
+  if (j.budgetRisk) nodes.push(budgetRiskBanner(j));
+  else if (blocked(j) && j.state !== "completed" && !settled(j))
+    nodes.push(
+      j.taskBudget?.blocked
+        ? line(
+            j.taskBudget.blocked,
+            button("共享预算", () => editTaskBudget(j.taskId), "btn sm"),
+            "bad",
+          )
+        : line(j.budget.blocked, button("调整预算", editBudget, "btn sm"), "bad"),
+    );
+  if (watching(j) || j.single?.state === "pending") {
+    const cooldown = Math.max(
+      0,
+      ...j.batches
+        .filter((b) => b.config.execution !== "batch" && (b.counts.queued || b.counts.waiting))
+        .map((b) => controls()[scope(b)]?.cooldown || 0),
+    );
+    if (cooldown > Date.now()) nodes.push(line("通道冷却 · " + soon(cooldown) + " 后自动继续"));
+  }
+  if (j.nativeBatches.some((b) => b.phase === "uncertain")) {
+    nodes.push(
+      line(
+        "远端提交状态未知，请核对分片 ID",
+        button(
+          "查看分片",
+          () => {
+            switchPanel("models", true);
+          },
+          "btn sm",
+        ),
+        "bad",
+      ),
+    );
+  }
+  const groups = j.errorGroups;
+  for (const g of groups.slice(0, 3)) {
+    const message = g.error.message || "未返回错误说明";
+    const retry = g.state === "waiting" && watching(j);
+    const batch = j.batches.length > 1 ? g.batch + " · " : "";
+    nodes.push(
+      line(
+        h(
+          "span",
+          { title: message },
+          batch + kindLabel(g.error.kind) + " · " + fmtN(g.count) + " 条",
+          h("small", {}, retry ? "等待自动重试" : message.slice(0, 180)),
+        ),
+        g.state === "held"
+          ? button("处理异常", () => intervene(j.id, g.batch), "btn sm")
+          : button("查看请求", () => showRequests(g.state, g.batch), "btn sm"),
+        g.state === "held" ? "bad" : "",
+      ),
+    );
+  }
+  if (groups.length > 3)
+    nodes.push(
+      button(
+        `查看全部 ${groups.length} 组异常`,
+        () =>
+          sheet(
+            "异常分组",
+            ...groups.map((g) =>
+              button(
+                `${g.batch} · ${kindLabel(g.error.kind)} · ${g.count} 条`,
+                () => {
+                  $("sheet").close();
+                  showRequests(g.state, g.batch);
+                },
+                "option",
+              ),
+            ),
+          ),
+        "link",
+      ),
+    );
+  if (!groups.length && j.error && !j.nativeBatches.some((b) => b.phase === "uncertain"))
+    nodes.push(line(errMsg(j.error), null, "bad"));
+  if (j.state === "paused" && j.counts.running && !sampling(j))
+    nodes.push(line(`已暂停新请求，仍有 ${fmtN(j.counts.running)} 条在途`));
+  if (j.contentFiltered)
+    nodes.push(
+      line(
+        `内容已过滤 · ${fmtN(j.contentFiltered)} 条`,
+        button("查看请求", () => showRequests("filtered", ""), "btn sm"),
+      ),
+    );
+  if (invalidSetup(j))
+    nodes.push(
+      h(
+        "div",
+        { class: "record-note" },
+        icon("trash"),
+        "配置有误时，可修正后重试或删除此任务。",
+        button("删除任务", () => removeJob(j), "link bad"),
+      ),
+    );
+  $("diagnosis").replaceChildren(...nodes);
+}
+
+async function renderSample(j) {
+  const box = $("sample");
+  const key =
+    j.single && j.state === "paused" ? JSON.stringify([j.id, j.single, j.counts, j.lastActivity]) : "";
+  if (lastSample === key) return;
+  lastSample = key;
+  if (!key || sampling(j)) return box.replaceChildren();
+  if (!box.childElementCount) box.replaceChildren(h("div", { class: "sample-slot", "aria-busy": "true" }));
+  const item = await api("/api/items/" + j.single.item);
+  if (key !== lastSample) return;
+  if (item.state === "queued") return box.replaceChildren();
+  const input = tryJSON(item.input),
+    result = tryJSON(item.result);
+  const prompt = input.prompt ?? input.messages?.findLast((m) => m.role === "user")?.content;
+  const text = typeof prompt === "string" ? prompt : prompt?.find?.((p) => p.type === "text")?.text;
+  box.replaceChildren(
+    h(
+      "section",
+      { class: "surface sample" },
+      h(
+        "div",
+        { class: "sample-head" },
+        icon("single"),
+        h("h2", {}, "单条结果"),
+        h("small", { class: "ellipsis" }, item.query_id + " · " + item.configBody.model),
+        button("查看详情", () => openItem(item.id), "link"),
+      ),
+      h(
+        "div",
+        { class: "sample-body" },
+        h("div", {}, h("small", {}, "输入"), h("p", {}, text?.slice(0, 1500) || "多模态消息")),
+        h(
+          "div",
+          {},
+          h("small", {}, result?.contentFiltered ? "内容已过滤" : "输出"),
+          h("p", {}, result?.partial?.slice(0, 1500) || errMsg(item.error) || "—"),
+        ),
+      ),
     ),
   );
 }
 
-function renderOutcome(item) {
-  const nodes = [];
-  const err = errObj(item.error);
-  if (err) {
-    const bodyDecoded = err.body ? tryJSON(err.body) : null;
-    nodes.push(
-      h(
-        "div",
-        { class: "outcome-box err" },
-        h(
-          "div",
-          { class: "outcome-head" },
-          h(
-            "div",
-            { class: "row" },
-            h("span", { class: "tag bad" }, kindLabel(err.kind)),
-            err.status ? h("span", { class: "tag" }, `HTTP ${err.status}`) : null,
-            err.code ? h("span", { class: "tag mono" }, err.code) : null,
-          ),
-          item.state === "waiting" && item.next ? h("small", {}, `下次重试：${fmtTime(item.next)}`) : null,
-        ),
-        h("div", { class: "diag-msg" }, err.message || JSON.stringify(err)),
-        bodyDecoded &&
-          h(
-            "details",
-            {},
-            h("summary", {}, "展开上游完整错误体"),
-            h("pre", {}, typeof bodyDecoded === "string" ? bodyDecoded : JSON.stringify(bodyDecoded, null, 2)),
-          ),
-      ),
-    );
-  }
-
-  // 检查最近失败尝试是否有已生成的截断部分输出
-  const lastPartialAttempt = [...(item.attemptHistory || [])]
-    .reverse()
-    .map((a) => ({ a, p: tryJSON(a.partial) }))
-    .find(({ p }) => p && (p.text || p.reasoning));
-
-  if (!item.result && lastPartialAttempt) {
-    const { text, reasoning } = lastPartialAttempt.p;
-    nodes.push(
-      h(
-        "div",
-        { class: "outcome-box warn" },
-        h(
-          "div",
-          { class: "outcome-head" },
-          h("b", {}, "失败前已生成的部分输出"),
-          h("button", { type: "button", class: "btn sm", onclick: () => copyText(text || reasoning) }, "复制部分输出"),
-        ),
-        reasoning &&
-          h(
-            "details",
-            {},
-            h("summary", {}, `截断前思考过程（${reasoning.length} 字符）`),
-            h("pre", { class: "output-pre" }, reasoning),
-          ),
-        text && h("pre", { class: "output-pre" }, text),
-      ),
-    );
-  }
-
-  if (item.result) {
-    const res = tryJSON(item.result) || {};
-    const usage = res.usage || {};
-    nodes.push(
-      h(
-        "div",
-        { class: "outcome-box" },
-        h(
-          "div",
-          { class: "outcome-head" },
-          h(
-            "div",
-            { class: "row" },
-            h("b", {}, "执行结果"),
-            res.finishReason ? h("span", { class: "tag" }, `finish: ${res.finishReason}`) : null,
-            res.contentFiltered ? h("span", { class: "tag wait" }, "内容审核拦截") : null,
-            res.manualRefusal ? h("span", { class: "tag" }, "人工标记拒答") : null,
-            usage.inputTokens != null || usage.outputTokens != null
-              ? h("span", { class: "tag mono" }, `入 ${fmtN(usage.inputTokens)} / 出 ${fmtN(usage.outputTokens)}`)
-              : null,
-            res.cost != null ? h("span", { class: "tag mono" }, `${res.currency || ""} ${Number(res.cost).toFixed(6)}`.trim()) : null,
-            res.requestId ? h("span", { class: "tag mono", title: "Request ID" }, res.requestId) : null,
-          ),
-          h("button", { type: "button", class: "btn sm", onclick: () => copyText(res.partial || JSON.stringify(res, null, 2)) }, "复制输出"),
-        ),
-        res.contentFiltered && res.contentFilter
-          ? h("div", { class: "tag wait" }, `拦截原因：${res.contentFilter.message || res.contentFilter.reason || JSON.stringify(res.contentFilter)}`)
-          : null,
-        res.manualRefusal && res.manualRefusalReason
-          ? h("div", { class: "muted", style: "font-size:12px" }, `人工标记拒答：${res.manualRefusalReason.reason || ""}`)
-          : null,
-        renderDecisionTable(res.decision),
-        res.reasoning &&
-          h(
-            "details",
-            {},
-            h("summary", {}, `思考过程（${res.reasoning.length} 字符）`),
-            h("pre", { class: "output-pre" }, res.reasoning),
-          ),
-        res.partial !== undefined && res.partial !== ""
-          ? h("pre", { class: "output-pre" }, res.partial)
-          : !res.decision && h("p", { class: "muted", style: "margin:0" }, "无文本输出"),
-        renderLogprobs(res.logprobs),
-      ),
-    );
-  }
-
-  $("modal-outcome").replaceChildren(...nodes);
+function showRequests(filter, batch = "") {
+  switchPanel("requests", false, false);
+  filterItems(filter, batch, false);
+  $("data-toolbar").scrollIntoView({ block: "start" });
 }
-
-function renderInputSection(input) {
-  state.overrideMessages = false;
-  if (Array.isArray(input.messages)) {
-    $("messages-view").hidden = false;
-    $("messages-override-bar").hidden = false;
-    $("prompt-wrap").hidden = true;
-    $("prompt").value = "";
-    $("format-prompt").hidden = true;
-    $("toggle-prompt-override").textContent = "替换为纯 Prompt 覆盖重发";
-
-    const cards = input.messages.map((m, idx) => {
-      const content = typeof m.content === "string" ? m.content : JSON.stringify(m.content, null, 2);
+function switchPanel(panel, scroll = false, load = true) {
+  for (const tab of $("data-switch").children)
+    tab.setAttribute("aria-pressed", String(tab.dataset.panel === panel));
+  $("requests").hidden = $("table-tools").hidden = panel !== "requests";
+  $("models").hidden = panel !== "models";
+  if (state.summary) {
+    if (panel === "models") renderModels(state.summary);
+    else if (load) requests(state.summary);
+  }
+  if (scroll) $("data-toolbar").scrollIntoView({ block: "start" });
+}
+$("data-switch").onclick = (e) => {
+  if (e.target.dataset.panel) switchPanel(e.target.dataset.panel);
+};
+function renderModels(j) {
+  if ($("models").hidden) return;
+  const key = JSON.stringify([j.id, j.batches, j.nativeBatches, controls()]);
+  if (lastModels === key) return;
+  lastModels = key;
+  const list = $("model-list");
+  const remotes = new Map();
+  for (const shard of j.nativeBatches) {
+    if (!remotes.has(shard.config)) remotes.set(shard.config, []);
+    remotes.get(shard.config).push(shard);
+  }
+  list.replaceChildren(
+    ...j.batches.map((b) => {
+      const c = b.config,
+        count = b.counts,
+        u = b.usage,
+        ctl = controls()[scope(b)];
+      const qty = (count.held || 0) + (count.waiting || 0) + (count.queued || 0);
+      const stats = [
+        c.provider,
+        c.execution === "batch" ? "原生 Batch" : "实时",
+        "思考 " + thinkingLabel(c.thinking),
+        c.temperature != null && "温度 " + c.temperature,
+        c.topP != null && "Top P " + c.topP,
+        c.seed != null && "种子 " + c.seed,
+        c.maxOutputTokens && "输出上限 " + fmtN(c.maxOutputTokens),
+        ctl && c.execution !== "batch" && `在途 ${ctl.inFlight} · 自动窗口 ${ctl.cap}`,
+        ctl?.cooldown > Date.now() && c.execution !== "batch" && "冷却 " + soon(ctl.cooldown),
+      ].filter(Boolean);
       return h(
         "div",
-        { class: "msg-card" },
-        h(
-          "div",
-          { class: "msg-head" },
-          h("div", { class: "row" }, h("span", { class: "tag" }, `#${idx + 1} · ${m.role}`), h("span", {}, `${fmtN(content.length)} 字符`)),
-          h("button", { type: "button", class: "btn ghost sm", onclick: () => copyText(content) }, "复制"),
-        ),
-        h("pre", { class: "msg-content" }, content),
-      );
-    });
-    if (input.metadata) {
-      cards.push(
-        h("details", {}, h("summary", {}, "Metadata"), h("pre", {}, JSON.stringify(input.metadata, null, 2))),
-      );
-    }
-    $("messages-view").replaceChildren(...cards);
-  } else {
-    $("messages-view").hidden = true;
-    $("messages-override-bar").hidden = true;
-    $("prompt-wrap").hidden = false;
-    $("prompt-label").textContent = "Prompt";
-    $("prompt").value = input.prompt ?? "";
-    const parsedPrompt = tryJSON($("prompt").value);
-    $("format-prompt").hidden = !(parsedPrompt && typeof parsedPrompt === "object");
-  }
-}
-
-$("toggle-prompt-override").onclick = () => {
-  state.overrideMessages = !state.overrideMessages;
-  $("prompt-wrap").hidden = !state.overrideMessages;
-  $("prompt-label").textContent = "替换会话的新 Prompt（留空则保留原 messages）";
-  $("toggle-prompt-override").textContent = state.overrideMessages ? "取消替换（保留原 messages）" : "替换为纯 Prompt 覆盖重发";
-  if (state.overrideMessages) $("prompt").focus();
-};
-
-$("format-prompt").onclick = () => {
-  const parsed = tryJSON($("prompt").value);
-  if (parsed && typeof parsed === "object") $("prompt").value = JSON.stringify(parsed, null, 2);
-};
-
-function renderTimeline(item) {
-  const entries = [];
-  for (const a of item.attemptHistory || []) {
-    const usage = tryJSON(a.usage);
-    const err = errObj(a.error);
-    const partial = tryJSON(a.partial);
-    const meta = [
-      `${fmtTime(a.started)}${a.ended ? ` · 耗时 ${fmtDuration(a.ended - a.started)}` : ""}`,
-      usage && (usage.inputTokens != null || usage.outputTokens != null)
-        ? `入 ${fmtN(usage.inputTokens)} / 出 ${fmtN(usage.outputTokens)}`
-        : null,
-      a.cost != null ? `${a.currency || ""} ${Number(a.cost).toFixed(5)}`.trim() : null,
-      a.request_id ? `req:${a.request_id}` : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-
-    entries.push({
-      time: a.started,
-      node: h(
-        "li",
-        { dataset: { ok: a.state === "succeeded" ? "true" : err ? "false" : "" } },
+        { class: "model-row" },
         h(
           "div",
           { class: "row" },
-          badge(a.state, "sm"),
-          a.counted ? null : h("span", { class: "tag" }, "不计入重试次数"),
+          family(c.model, c.provider),
+          h("b", {}, c.model),
+          h("span", { class: "tag" }, b.batch),
+          !j.summaryOnly &&
+            j.batches.length > 1 &&
+            button("查看请求", () => showRequests("", b.batch), "link"),
+          !j.summaryOnly &&
+            button("查看参数", () => sheet("模型参数", h("pre", {}, JSON.stringify(c, null, 2))), "link"),
+          button("用量明细", () => inspectUsage(j, null, c), "link"),
+          qty > 0 &&
+            button(
+              "修改配置",
+              () =>
+                openConfigModal({
+                  title: "修改配置",
+                  scopeText: `${b.batch} · ${fmtN(qty)} 条未完成请求`,
+                  scope: { batch: b.batch },
+                  config: c,
+                }),
+              "btn sm",
+            ),
         ),
-        h("div", { class: "when" }, meta),
-        err ? h("div", { class: "preview-err" }, `[${kindLabel(err.kind)}] ${err.message || JSON.stringify(err)}`) : null,
-        partial?.text &&
-          h("details", {}, h("summary", {}, `部分输出 (${partial.text.length} 字符)`), h("pre", {}, partial.text)),
-      ),
-    });
-  }
-  for (const act of item.actions || []) {
-    const detail = tryJSON(act.detail);
-    entries.push({
-      time: act.time,
-      node: h(
-        "li",
-        {},
-        h("div", { class: "row" }, h("span", { class: "tag" }, ACTION_LABELS[act.action] || act.action)),
-        h("div", { class: "when" }, fmtTime(act.time)),
-        detail && typeof detail === "object" && Object.keys(detail).length
-          ? h("small", { class: "muted mono" }, JSON.stringify(detail))
-          : null,
-      ),
-    });
-  }
-  entries.sort((a, b) => a.time - b.time);
-  $("attempts").replaceChildren(
-    ...(entries.length ? entries.map((e) => e.node) : [h("li", { class: "muted" }, "暂无尝试或操作记录")]),
+        h("small", {}, stats.join(" · ")),
+        stackBar(count),
+        h(
+          "small",
+          {},
+          [
+            `完成 ${fmtN(done(count))} / ${fmtN(sum(count))}`,
+            "输入 " + fmtN(u.inputTokens),
+            "输出 " + fmtN(u.outputTokens),
+            cacheLabel(u),
+            Object.keys(u.cost).length && money(u.cost),
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        ),
+        ...(remotes.get(b.id) || []).map((b) => remoteLine(j, b)),
+      );
+    }),
+  );
+}
+function remoteLine(j, b) {
+  const name = b.remote_id || "llm-req-" + b.id;
+  const pending = b.phase === "pending",
+    reconcile = b.phase === "uncertain" || (pending && b.error);
+  const action = (kind, title, explain) =>
+    button(
+      title,
+      async () => {
+        const body = { action: kind };
+        if (explain) {
+          const value = await confirmAction(title, explain, title, {
+            danger: kind !== "attach",
+            input: kind === "attach",
+          });
+          if (!value) return;
+          if (kind === "attach") body.remoteId = value;
+        }
+        await post(path(j.id) + "/native-batches/" + b.id, body);
+        refresh();
+      },
+      "btn sm",
+    );
+  return h(
+    "div",
+    { class: "row shard" },
+    button(name, () => copyText(name), "link ellipsis"),
+    badge(b.phase),
+    fmtN(b.total) + " 条",
+    b.status,
+    b.cost != null && money({ USD: b.cost }),
+    b.error && h("small", { class: "bad" }, b.error.message),
+    pending && action("poll", "查询"),
+    pending && !b.cancel && action("cancel", "取消分片", "同时暂停新请求。已执行部分可能计费。"),
+    reconcile && action("attach", "关联 ID", "输入已核对的远端 Batch ID。"),
+    reconcile && action("abandon", "放弃关联", "将停止回收此分片。远端可能仍在运行，重试可能重复计费。"),
   );
 }
 
-async function openItem(id) {
-  const item = await api(`/api/items/${id}`);
-  state.current = item;
-  const input = JSON.parse(item.input);
-
-  $("modal-title").replaceChildren(
-    h("span", { class: "mono" }, item.query_id),
-    item.batch ? h("span", { class: "tag" }, item.batch) : null,
-    badge(item.state),
-    h("button", { type: "button", class: "copy-pill", onclick: () => copyText(item.query_id, "已复制 Query ID") }, "复制 ID"),
-  );
-
-  const idx = state.rows.findIndex((r) => r.id === id);
-  $("prev-item").disabled = idx <= 0;
-  $("next-item").disabled = idx < 0 || idx >= state.rows.length - 1;
-
-  renderOutcome(item);
-  renderInputSection(input);
-
-  $("config").value = JSON.stringify(item.configBody, null, 2);
-  itemEditor.syncToInputs();
-
-  const editable = ACTIONABLE.has(item.state);
-  for (const b of ["retry", "skip", "refuse"]) $(b).disabled = !editable;
-
-  renderTimeline(item);
-
-  const decodedRaw = {
-    ...item,
-    input: tryJSON(item.input),
-    error: tryJSON(item.error),
-    result: tryJSON(item.result),
-    attemptHistory: (item.attemptHistory || []).map((a) => ({
-      ...a,
-      error: tryJSON(a.error),
-      usage: tryJSON(a.usage),
-      partial: tryJSON(a.partial),
-    })),
-    actions: (item.actions || []).map((act) => ({
-      ...act,
-      detail: tryJSON(act.detail),
-    })),
+function openView() {
+  document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+  closeSide();
+  jobStream?.close();
+  jobStream = null;
+  const [route, query] = location.hash.slice(1).split("?");
+  closeSettings();
+  const previousTask = state.taskId;
+  state.taskId = /^task\/([\w-]+)$/.exec(route)?.[1] || null;
+  clearTask();
+  if (previousTask !== state.taskId) {
+    $("search").value = "";
+    if (!allDays && !!previousTask !== !!state.taskId) connect();
+  }
+  document.body.classList.toggle("task-focus", !!state.taskId);
+  inSetup = route === "setup";
+  $("welcome").replaceChildren();
+  inSettings = route === "settings" || route.startsWith("settings/");
+  $("settings").hidden = !inSettings;
+  const id = /^job\/([\w-]+)$/.exec(route)?.[1];
+  document.body.dataset.direction = id ? (state.jobId ? "across" : "forward") : "back";
+  state.jobId = id || null;
+  state.summary = null;
+  lastModels = lastSample = "";
+  $("sample").replaceChildren();
+  resetAnalytics();
+  $("model-list").replaceChildren();
+  switchPanel("requests");
+  $("title").title = "";
+  $("title").textContent = inSettings ? "设置" : id ? "任务详情" : "任务概览";
+  document.title = $("title").textContent + " · Parallax";
+  $("status").replaceChildren();
+  $("back").hidden = !state.taskId && !id && !inSettings && !inSetup;
+  $("overview").hidden = $("overview-tools").hidden = !!id || inSettings;
+  $("detail").hidden = $("job-tools").hidden = true;
+  window.scrollTo(0, 0);
+  if (data) nav();
+  if (inSettings) {
+    settingsPage(route.split("/")[1], new URLSearchParams(query), { setTheme, allDays, setDays, guide });
+    return;
+  }
+  if (!id) {
+    if (data) renderList();
+    return;
+  }
+  const qs = new URLSearchParams(query);
+  filterItems(qs.get("state") || "", qs.get("batch") || "", false);
+  if (!document.hidden) watchJob();
+}
+function watchJob() {
+  const id = state.jobId;
+  jobStream?.close();
+  const stream = (jobStream = new EventSource(path(id) + "/events"));
+  stream.onmessage = (event) => {
+    if (jobStream === stream) renderJob(JSON.parse(event.data));
   };
-  $("history").textContent = JSON.stringify(decodedRaw, null, 2);
-
-  if (!$("modal").open) $("modal").showModal();
+  stream.onerror = async () => {
+    if (stream !== jobStream) return;
+    if (stream.readyState === EventSource.CLOSED) {
+      try {
+        renderJob(await api(path(id)));
+      } catch (e) {
+        if (state.jobId === id) {
+          fail(e);
+          location.hash = "overview";
+        }
+      }
+    } else $("connection").textContent = "正在重连";
+  };
 }
-
-$("prev-item").onclick = guard(async () => {
-  const idx = state.rows.findIndex((r) => r.id === state.current?.id);
-  if (idx > 0) await openItem(state.rows[idx - 1].id);
-});
-$("next-item").onclick = guard(async () => {
-  const idx = state.rows.findIndex((r) => r.id === state.current?.id);
-  if (idx >= 0 && idx < state.rows.length - 1) await openItem(state.rows[idx + 1].id);
-});
-$("modal").addEventListener("keydown", (e) => {
-  if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
-  if (e.key === "ArrowLeft" && !$("prev-item").disabled) $("prev-item").click();
-  if (e.key === "ArrowRight" && !$("next-item").disabled) $("next-item").click();
-});
-
-$("retry").onclick = guard(async () => {
-  const item = state.current;
-  const input = JSON.parse(item.input);
-  const patch = {};
-  const config = JSON.parse($("config").value);
-  if (JSON.stringify(config) !== JSON.stringify(item.configBody)) patch.config = config;
-  if (Array.isArray(input.messages)) {
-    if (state.overrideMessages && $("prompt").value !== "") patch.prompt = $("prompt").value;
-  } else if ($("prompt").value !== (input.prompt ?? "")) {
-    patch.prompt = $("prompt").value;
-  }
-  await post(`/api/items/${item.id}`, { action: "retry", patch });
-  $("modal").close();
-  toast("已排队重试，保留之前的尝试历史。");
-  await refreshJob();
-});
-
-$("skip").onclick = guard(async () => {
-  await post(`/api/items/${state.current.id}`, { action: "skip" });
-  $("modal").close();
-  toast("已跳过该条目。");
-  await refreshJob();
-});
-
-$("refuse").onclick = guard(async () => {
-  await post(`/api/items/${state.current.id}`, { action: "refuse" });
-  $("modal").close();
-  toast("已标记为拒答并算作成功，保留原始尝试历史，未重新发送请求。");
-  await refreshJob();
-});
-
-$("close").onclick = () => $("modal").close();
-$("modal").addEventListener("click", (e) => { if (e.target === $("modal")) $("modal").close(); });
-
-// ───────── 批次 / 批量改配弹窗 ─────────
-function openConfigModal({ title, scopeText, config, scope }) {
-  state.cfgScope = scope;
-  $("cfg-modal-title").textContent = title;
-  $("cfg-scope-banner").textContent = scopeText;
-  $("cfg-json").value = JSON.stringify(config, null, 2);
-  $("cfg-retry").checked = true;
-  batchEditor.syncToInputs();
-  $("config-modal").showModal();
+function connect() {
+  overviewStream?.close();
+  const stream = (overviewStream = new EventSource(
+    "/api/stream" + (allDays || state.taskId ? "?all=1" : ""),
+  ));
+  stream.onerror = () => {
+    $("connection").textContent = "正在重连";
+    $("connection").dataset.online = "false";
+  };
+  stream.onmessage = (event) => {
+    if (stream !== overviewStream) return;
+    data = JSON.parse(event.data);
+    data.jobs.sort(orderJobs);
+    syncFinder(data);
+    updateNotifications(data.jobs);
+    $("connection").textContent = "本地服务";
+    $("connection").title = location.host;
+    $("connection").dataset.online = "true";
+    const free = general().diskFreeBytes;
+    const low = free != null && free < 1024 ** 3;
+    $("banner").hidden = !general().fatal && !low;
+    $("banner").replaceChildren(
+      general().fatal ? "已停止派发 · " + general().fatal : low ? "磁盘仅剩 " + bytes(free) : "",
+      h("a", { href: "#settings/storage", class: "link" }, "存储管理"),
+    );
+    nav();
+    if (state.summary) {
+      renderModels(state.summary);
+      renderDiagnosis(state.summary);
+      metrics($("job-stats"), state.summary, state.jobId);
+      if (general().fatal) $("resume").disabled = $("one").disabled = true;
+    } else if (!state.jobId && !inSettings) renderList();
+  };
 }
-
-$("cfg-submit").onclick = guard(async () => {
-  const jobId = state.jobId;
-  const config = JSON.parse($("cfg-json").value);
-  const retry = $("cfg-retry").checked;
-  const result = await post(`/api/jobs/${encodeURIComponent(jobId)}/batch-ops`, {
-    action: "patch_config",
-    config,
-    retry,
-    ...state.cfgScope,
-  });
-  $("config-modal").close();
-  if (jobId === state.jobId) {
-    state.chosen.clear();
-    toast(`已更新 ${result.count} 条请求配置${retry ? "并重新排队" : ""}。`);
-    await refreshJob();
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    if (!backgroundNotifications()) overviewStream?.close();
+    jobStream?.close();
+  } else {
+    if (overviewStream?.readyState !== EventSource.OPEN) connect();
+    if (state.jobId) watchJob();
   }
 });
-$("cfg-cancel").onclick = () => $("config-modal").close();
-$("cfg-close").onclick = () => $("config-modal").close();
-$("config-modal").addEventListener("click", (e) => { if (e.target === $("config-modal")) $("config-modal").close(); });
+document.addEventListener(
+  "refresh-job",
+  guard(async () => {
+    const id = state.jobId;
+    if (id) {
+      const j = await api(path(id));
+      if (state.jobId === id) {
+        renderJob(j, true);
+      }
+    } else if (!inSettings) connect();
+  }),
+);
+$("scopes").onclick = (e) => {
+  if (!e.target.dataset.days) return;
+  setDays(e.target.dataset.days === "all");
+};
+function setDays(value, initial = false) {
+  allDays = value;
+  for (const btn of $("scopes").children)
+    btn.setAttribute("aria-pressed", String((btn.dataset.days === "all") === allDays));
+  if (!initial) {
+    try {
+      localStorage.setItem("llm-jobs-all", String(value));
+    } catch {}
+    connect();
+  }
+}
+function findTasks(filter = "all") {
+  closeSide();
+  if (data) openFinder(data, filter, showExport);
+}
+$("find").onclick = $("find-all").onclick = () => findTasks();
+$("include-all").onclick = () => setDays(true);
+$("search").oninput = () => {
+  if (data && !inSettings && !state.jobId) renderList();
+};
+$("back").onclick = () => {
+  location.hash = state.summary?.taskId ? taskLink(state.summary.taskId) : "overview";
+};
+function closeSide() {
+  document.body.classList.remove("expanded");
+  $("menu").setAttribute("aria-expanded", "false");
+  $("scrim").hidden = true;
+}
+$("menu").onclick = () => {
+  document.body.classList.add("expanded");
+  $("menu").setAttribute("aria-expanded", "true");
+  $("scrim").hidden = false;
+};
+$("scrim").onclick = closeSide;
+$("sidebar").onclick = (e) => {
+  if (e.target.closest("a")) closeSide();
+};
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeSide();
+  if (document.querySelector("dialog[open]")) return;
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    if (inSettings) return $("settings-body").querySelector("input[type=search]")?.focus();
+    if (!state.jobId && !state.taskId) return findTasks();
+    if (state.jobId && $("requests").hidden) switchPanel("requests");
+    if (state.taskId) $("overview-tools").hidden = false;
+    (state.jobId ? $("item-search") : $("search")).focus();
+  }
+});
 
-// ───────── 任务操作 ─────────
-for (const action of ["pause", "resume"])
-  $(action).onclick = guard(async () => {
-    await post(`/api/jobs/${encodeURIComponent(state.jobId)}/${action}`);
-    toast(action === "resume" ? "任务已恢复，已解除相关模型/平台冷却和本任务等待。" : "任务已暂停。");
-    await refreshJob();
-  });
-
-$("delete-job").onclick = guard(async () => {
+$("pause").onclick = guard(async () => {
+  await post(path() + "/pause");
+  refresh();
+});
+$("one").onclick = guard(async () => {
   const j = state.summary;
-  if (!j) return;
-  if (!confirm(`确认永久删除任务「${j.name}」及其所有配置、请求和历史尝试？此操作不可撤销。`)) return;
-  await api(`/api/jobs/${encodeURIComponent(j.id)}`, { method: "DELETE" });
-  toast("任务已删除。");
-  location.hash = "";
-  await reloadOverviewNow();
+  const batch =
+    j.batches.find(
+      (b) =>
+        b.config.execution !== "batch" &&
+        b.counts.queued &&
+        (!state.batchFilter || state.batchFilter === b.batch),
+    ) || j.batches.find((b) => b.config.execution !== "batch" && b.counts.queued);
+  if (!batch) return;
+  const first = (
+    await api(path(j.id) + "/items?" + new URLSearchParams({ state: "queued", batch: batch.batch }))
+  )[0];
+  if (!first || state.jobId !== j.id) return;
+  if (await confirmSingle(j, first, batch)) {
+    await post(path(j.id) + "/run-one", { itemId: first.id });
+    refresh();
+  }
 });
+$("resume").onclick = guard(async () => {
+  const j = state.summary;
+  if (settled(j)) {
+    await post(path(j.id) + "/complete");
+    refresh();
+    return;
+  }
+  if (
+    !(await confirmJob(j, {
+      release: watching(j),
+      cooldown: j.batches.some((b) => controls()[scope(b)]?.cooldown > Date.now()),
+    }))
+  )
+    return;
+  await post(path(j.id) + (watching(j) ? "/resume" : "/continue"));
+  refresh();
+});
+$("export").onclick = () => showExport(state.summary);
+function showExport(j) {
+  const link = (title, summary, compact) =>
+    h(
+      "a",
+      {
+        class: "option",
+        href: path(j.id) + "/export" + (compact ? "?format=compact" : ""),
+        download: "",
+        onclick: () => $("sheet").close(),
+      },
+      icon("download"),
+      h("div", {}, title, h("small", {}, summary)),
+    );
+  sheet(
+    "导出 JSONL",
+    ...(j.strategy === "summary" && j.state === "completed"
+      ? [
+          h(
+            "small",
+            { class: "cool" },
+            j.cleanupAt
+              ? "明细将于 " + fmtTime(j.cleanupAt) + " 清除。"
+              : `首次导出后 ${j.graceDays} 天清除明细，可在存储设置取消。`,
+          ),
+        ]
+      : []),
+    ...(j.state === "completed"
+      ? []
+      : [h("small", { class: "cool" }, "任务尚未完成，导出内容可能随进度变化。")]),
+    link("分析结果", "保留 ID、元数据、文本、用量和异常标记", true),
+    link("完整记录", "包含原始输入、配置、输出和请求记录", false),
+  );
+}
+$("more").onclick = () => {
+  const j = state.summary;
+  const remove = button("删除任务", () => removeJob(j), "option bad", "trash");
+  remove.disabled = !j.canDelete;
+  remove.title = j.blocked || "";
+  sheet(
+    "任务操作",
+    h("small", {}, "创建于 " + fmtTime(j.created)),
+    (j.submission_key || j.taskKey) &&
+      button(
+        "复制提交键 · " + (j.submission_key || j.taskKey),
+        () => copyText(j.submission_key || j.taskKey),
+        "option",
+        "copy",
+      ),
+    button("复制任务链接", () => copyText(location.href), "option", "copy"),
+    button(
+      "价格与预算",
+      () => {
+        $("sheet").close();
+        editBudget();
+      },
+      "option",
+      "cost",
+    ),
+    remove,
+  );
+};
+const themes = { auto: ["跟随系统", "theme"], light: ["浅色", "sun"], dark: ["深色", "moon"] };
+function setTheme(mode) {
+  if (!Object.hasOwn(themes, mode)) mode = "auto";
+  const [title, name] = themes[mode];
+  document.documentElement.dataset.theme = mode;
+  $("theme").title = title;
+  $("theme").setAttribute("aria-label", "主题 · " + title);
+  $("theme").replaceChildren(icon(name));
+  for (const b of $("settings-body").querySelectorAll('[aria-label="外观"] button'))
+    b.setAttribute("aria-pressed", String(b.dataset.value === mode));
+  try {
+    localStorage.setItem("llm-jobs-theme", mode);
+  } catch {}
+}
+$("theme").onclick = () =>
+  setTheme({ auto: "light", light: "dark", dark: "auto" }[document.documentElement.dataset.theme]);
+try {
+  setTheme(localStorage.getItem("llm-jobs-theme"));
+  setDays(localStorage.getItem("llm-jobs-all") === "true", true);
+} catch {
+  setTheme("auto");
+}
+const code = `from llm_jobs import LLMJobs
 
-connectStream();
-route();
+client = LLMJobs("${location.origin}")
+job = client.prepare(
+    name="情感分类",
+    submission_key="reviews-dev-v1",
+    run_policy={"online": "review", "batch": "manual"},
+    config={"provider": "deepseek", "model": "deepseek-flash"},
+    queries=[
+        {"id": "001", "prompt": "判断情感：送达很快。"},
+        {"id": "002", "prompt": "判断情感：包装破损。"},
+    ],
+)
+print(client.url(job))`;
+function codeBlock(title, content) {
+  return h(
+    "section",
+    { class: "code" },
+    h(
+      "div",
+      { class: "row" },
+      h("b", {}, title),
+      button("复制", () => copyText(content), "link", "copy"),
+    ),
+    h("pre", {}, content),
+  );
+}
+function guide() {
+  closeSide();
+  sheet(
+    "Python 接入",
+    codeBlock("安装 Python 客户端 · 仓库根目录", "python3 -m pip install -e ."),
+    codeBlock("Python · 单条运行", code),
+    h("small", {}, "在设置中配置平台与密钥。实时请求可能计费，原生 Batch 等待确认。"),
+  );
+}
+window.addEventListener("hashchange", openView);
+openView();
+if (!overviewStream) connect();

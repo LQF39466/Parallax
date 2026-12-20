@@ -74,9 +74,10 @@ export function validateConfig(c) {
   if (c.execution === "batch") {
     batchEndpoint(c);
     if (c.stream === true) throw Error("原生 Batch 不支持 stream: true");
+    const maxRows = c.provider === "opencode" ? 50000 : c.provider === "mimo" ? 100000 : 5000;
     if (c.batchSize !== undefined &&
-        (!Number.isInteger(c.batchSize) || c.batchSize < 1 || c.batchSize > 5000))
-      throw Error("batchSize 必须是 1–5000 的整数");
+        (!Number.isInteger(c.batchSize) || c.batchSize < 1 || c.batchSize > maxRows))
+      throw Error(`batchSize 必须是 1–${maxRows} 的整数`);
   } else if (c.batchSize !== undefined) throw Error("batchSize 仅用于原生 Batch");
   if (c.stream !== undefined && typeof c.stream !== "boolean") throw Error("stream 必须是 boolean");
   if (protocol === "systemone") {

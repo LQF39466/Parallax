@@ -1,5 +1,6 @@
 import { Agent, fetch as httpFetch } from "undici";
 import { defaults } from "./policy.js";
+import { captureUsage } from "./usage.js";
 
 function agentFor(timing) {
   return new Agent({
@@ -9,6 +10,25 @@ function agentFor(timing) {
   });
 }
 const sharedAgent = agentFor(defaults);
+// Keep TCP/TLS sessions warm across attempts with the same timeouts.
+// Undici maintains a separate pool per origin. Total deadlines and abort
+// signals are per attempt, so neither belongs in the pool key.
+const customAgents = new Map();
+const MAX_CUSTOM_AGENTS = 8;
+function dispatcherFor(timing) {
+  if (timing.connectMs === defaults.connectMs && timing.idleMs === defaults.idleMs) return sharedAgent;
+  const key = `${timing.connectMs}:${timing.idleMs}`;
+  const dispatcher = customAgents.get(key) ?? agentFor(timing);
+  customAgents.delete(key);
+  customAgents.set(key, dispatcher);
+  if (customAgents.size > MAX_CUSTOM_AGENTS) {
+    const [oldest, evicted] = customAgents.entries().next().value;
+    customAgents.delete(oldest);
+    // Graceful close lets already dispatched streams finish.
+    void evicted.close();
+  }
+  return dispatcher;
+}
 
 export function timeoutError(message) {
   return Object.assign(Error(message), { name: "TimeoutError" });
@@ -21,17 +41,11 @@ export function requestTransport(c, p, extra, signal, send = httpFetch) {
   const signals = [controller.signal];
   if (signal) signals.push(signal);
   const combined = AbortSignal.any(signals);
-  const total = setTimeout(
-    () => controller.abort(timeoutError("请求总时限已到")),
-    timing.totalMs,
-  );
+  const total = setTimeout(() => controller.abort(timeoutError("请求总时限已到")), timing.totalMs);
   let idle;
   const touch = () => {
-    clearTimeout(idle);
-    idle = setTimeout(
-      () => controller.abort(timeoutError("读取空闲超时")),
-      timing.idleMs,
-    );
+    if (idle) return idle.refresh();
+    idle = setTimeout(() => controller.abort(timeoutError("读取空闲超时")), timing.idleMs);
   };
   const capture = {
     usage: null,
@@ -52,8 +66,6 @@ export function requestTransport(c, p, extra, signal, send = httpFetch) {
       throw Object.assign(Error("Token 概率数据超过本地 32M 字符上限"), { kind: "output" });
     for (const entry of entries) target.push(entry);
   }
-  const dispatcher = timing.connectMs === defaults.connectMs && timing.idleMs === defaults.idleMs
-    ? sharedAgent : agentFor(timing);
   function inspect(obj, ok = true) {
     if (!obj || typeof obj !== "object") return;
     if (capture.logprobs) {
@@ -63,7 +75,11 @@ export function requestTransport(c, p, extra, signal, send = httpFetch) {
           appendLogprobs(capture.logprobs.content, choice.logprobs?.content);
           appendLogprobs(capture.logprobs.reasoning, choice.logprobs?.reasoning_content);
         }
-      } else if (p === "responses" && obj.type === "response.output_text.delta" && Array.isArray(obj.logprobs)) {
+      } else if (
+        p === "responses" &&
+        obj.type === "response.output_text.delta" &&
+        Array.isArray(obj.logprobs)
+      ) {
         appendLogprobs(capture.logprobs.content, obj.logprobs);
       } else if (p === "responses" && c.stream === false) {
         for (const item of obj.output ?? [])
@@ -75,35 +91,18 @@ export function requestTransport(c, p, extra, signal, send = httpFetch) {
     if (["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "IMAGE_SAFETY"].includes(blockReason))
       capture.contentFilter = { reason: blockReason };
 
-    const u =
-      obj.usage ||
-      obj.usageMetadata ||
-      obj.response?.usage ||
-      obj.message?.usage;
-    if (u) {
-      capture.rawUsage = { ...(capture.rawUsage || {}), ...u };
-      const z = capture.rawUsage;
-      capture.usage = {
-        inputTokens:
-          z.prompt_tokens ?? z.input_tokens ?? z.promptTokenCount ?? 0,
-        outputTokens:
-          z.completion_tokens ?? z.output_tokens ?? z.candidatesTokenCount ?? 0,
-        raw: z,
-      };
-      if (typeof u.cost === "number" && Number.isFinite(u.cost)) {
-        capture.cost = u.cost;
-        capture.currency =
-          u.currency || (c.provider === "opencode" ? "USD" : "unknown");
-      }
-    }
+    const u = obj.usage || obj.usageMetadata || obj.response?.usage || obj.message?.usage;
+    if (u) captureUsage(capture, u, c.provider);
     if (ok && obj.error)
-      apiError = Object.assign(
-        Error(obj.error.message || JSON.stringify(obj.error)),
-        { responseBody: JSON.stringify(obj.error), statusCode: obj.error.status_code ?? obj.error.status },
-      );
+      apiError = Object.assign(Error(obj.error.message || JSON.stringify(obj.error)), {
+        responseBody: JSON.stringify(obj.error),
+        statusCode: obj.error.status_code ?? obj.error.status,
+      });
   }
-  const wrappedFetch = async (url, init) => {
-    const original = JSON.parse(init.body);
+  const modifiesBody = c.logprobs === true || Object.keys(extra).length > 0;
+  function encodeBody(raw) {
+    if (!modifiesBody) return raw;
+    const original = JSON.parse(raw);
     const body = { ...original, ...extra };
     if (c.logprobs === true && p === "chat") {
       body.logprobs = true;
@@ -117,18 +116,21 @@ export function requestTransport(c, p, extra, signal, send = httpFetch) {
         ...original.generationConfig,
         ...extra.generationConfig,
       };
+    return JSON.stringify(body);
+  }
+  const wrappedFetch = async (url, init) => {
     touch();
     const response = await send(url, {
-      ...init, body: JSON.stringify(body), signal: combined, dispatcher,
+      ...init,
+      body: encodeBody(init.body),
+      signal: combined,
+      dispatcher: dispatcherFor(timing),
+      redirect: "error",
     });
-    capture.requestId =
-      response.headers.get("x-request-id") ||
-      response.headers.get("request-id");
+    capture.requestId = response.headers.get("x-request-id") || response.headers.get("request-id");
     const retry = response.headers.get("retry-after");
     if (retry) {
-      const delay = Number.isFinite(Number(retry))
-        ? Number(retry) * 1000
-        : Date.parse(retry) - Date.now();
+      const delay = Number.isFinite(Number(retry)) ? Number(retry) * 1000 : Date.parse(retry) - Date.now();
       if (Number.isFinite(delay)) capture.retryAfter = Math.max(0, delay);
     }
     if (!response.body) return response;
@@ -167,9 +169,7 @@ export function requestTransport(c, p, extra, signal, send = httpFetch) {
           touch();
           buffer += decoder.decode(chunk, { stream: true });
           if (buffer.length > 2_000_000) {
-            controller.abort(
-              Object.assign(Error("响应单事件超过 2MB"), { kind: "output" }),
-            );
+            controller.abort(Object.assign(Error("响应单事件超过 2MB"), { kind: "output" }));
             throw controller.signal.reason;
           }
           const lines = buffer.split("\n");
@@ -201,13 +201,17 @@ export function requestTransport(c, p, extra, signal, send = httpFetch) {
     });
   };
   return {
-    fetch: wrappedFetch, signal: combined, capture, inspect,
-    get apiError() { return apiError; },
+    fetch: wrappedFetch,
+    signal: combined,
+    capture,
+    inspect,
+    get apiError() {
+      return apiError;
+    },
     close() {
       clearTimeout(total);
       clearTimeout(idle);
       controller.abort();
-      if (dispatcher !== sharedAgent) void dispatcher.close();
     },
   };
 }

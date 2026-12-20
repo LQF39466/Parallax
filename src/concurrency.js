@@ -3,6 +3,40 @@ export function controlKey(config) {
   return config.provider === "opencode" ? `opencode:${config.model}` : config.provider;
 }
 
+// Peak online requests in each of the last 60 seconds, oldest first. Record
+// both edges so a burst shorter than the SSE interval is still visible. Long
+// requests carry across buckets without a background timer or SQLite writes.
+export class ConcurrencyTrace {
+  #peaks = Array(60).fill(null);
+  #second;
+  #active = 0;
+
+  constructor(now) {
+    this.#second = Math.floor(now / 1000);
+    this.#peaks[59] = 0;
+  }
+
+  observe(now, active) {
+    const second = Math.floor(now / 1000);
+    const elapsed = second - this.#second;
+    if (elapsed > 0) {
+      this.#peaks.copyWithin(0, elapsed).fill(this.#active, -elapsed);
+    } else if (elapsed < 0) {
+      // The host clock moved back. Don't plot future measurements.
+      this.#peaks.fill(null);
+      this.#peaks[59] = this.#active;
+    }
+    this.#peaks[59] = Math.max(this.#peaks[59], active);
+    this.#second = second;
+    this.#active = active;
+  }
+
+  snapshot(now) {
+    this.observe(now, this.#active);
+    return this.#peaks.slice();
+  }
+}
+
 export class ConcurrencyWindow {
   #maximum;
   #spacing;

@@ -1,13 +1,83 @@
+import { scheduleSingle, dispatchSingles, finishSingle } from "./single-run.js";
 import { randomUUID, createHash } from "node:crypto";
 import { canonical, validateConfig, validateQuery } from "./policy.js";
 import { classify, contentFilteredResult, decide } from "./retry.js";
 import { invoke, errorRecord, refreshCredentials } from "./providers.js";
-import { ConcurrencyWindow, controlKey } from "./concurrency.js";
+import { ConcurrencyTrace, ConcurrencyWindow, controlKey } from "./concurrency.js";
 import { BatchRunner } from "./batch-runner.js";
+import { assertBudget, chargeAttempt, pauseForBudget, preserveCharges, retainTaskCharges } from "./budget.js";
+import { canDispatch } from "./budget-guard.js";
 import { keyVariable } from "./endpoints.js";
+import { assertDeletable } from "./storage.js";
 export { controlKey };
 
+// Count outstanding requests, not dollars. A price change can then revalue
+// active configs without walking the queue, the attempts or the individual
+// items of a remote shard. The job and task indexes share the same counters.
+class FlightCounts {
+  #jobs = new Map();
+  #tasks = new Map();
+
+  constructor(s) {
+    // Online attempts are reconciled by Store.recover. Native work survives
+    // a process restart, including creation calls of uncertain outcome.
+    for (const c of s.all(`SELECT b.job,b.config id,m.task,sum(b.total) total
+      FROM native_batches b LEFT JOIN task_jobs m ON m.job=b.job
+      WHERE b.phase IN ('creating','pending','uncertain') GROUP BY b.job,b.config`))
+      this.add(c, c.total);
+  }
+
+  counts(job, task = null) {
+    if (task) return this.#tasks.get(task) ?? [];
+    const entry = this.#jobs.get(job);
+    return entry ? [[job, entry.configs]] : [];
+  }
+
+  add({ job, task, id }, count = 1) {
+    if (!this.#jobs.has(job)) {
+      const configs = new Map();
+      this.#jobs.set(job, { task, configs });
+      if (task) {
+        if (!this.#tasks.has(task)) this.#tasks.set(task, new Map());
+        this.#tasks.get(task).set(job, configs);
+      }
+    }
+    const { configs } = this.#jobs.get(job);
+    configs.set(id, (configs.get(id) ?? 0) + count);
+  }
+
+  remove(job, config, count = 1) {
+    const { task, configs } = this.#jobs.get(job);
+    const left = configs.get(config) - count;
+    if (left) configs.set(config, left);
+    else configs.delete(config);
+    if (configs.size) return;
+    this.#jobs.delete(job);
+    if (task) {
+      const siblings = this.#tasks.get(task);
+      siblings.delete(job);
+      if (!siblings.size) this.#tasks.delete(task);
+    }
+  }
+}
+
+// Any subset can keep its original model, including in legacy mixed jobs.
+// Switching models requires every config and every row to be editable.
+function checkModelEdit(s, job, selected, count, next) {
+  const configs = s.all(`SELECT id,json_extract(body,'$.provider') provider,
+    json_extract(body,'$.model') model FROM configs WHERE job=?`, job);
+  const matches = (a, b) => a.provider === b.provider && a.model === b.model;
+  if (configs.every(c => !selected.has(c.id) || matches(c, next))) return;
+  if (s.get("SELECT 1 FROM task_jobs WHERE job=?", job))
+    throw Error("评测任务中的 Job 不可更换平台或模型");
+  if (configs.some(c => !selected.has(c.id) || !matches(c, configs[0])) ||
+      count !== s.get("SELECT count(*) n FROM items WHERE job=?", job).n)
+    throw Error("无法为部分请求更换平台或模型，请保留原模型或另建 Job");
+}
+
 export class Scheduler {
+  #turns = new Map();
+
   constructor(
     store,
     {
@@ -32,6 +102,7 @@ export class Scheduler {
     this.call = call;
     this.reloadCredentials = reloadCredentials;
     this.clock = clock;
+    this.flights = new FlightCounts(store);
     this.batches = new BatchRunner(this);
     this.globalMax = globalMax;
     this.probeMax = Math.min(globalMax, probeMax);
@@ -43,6 +114,7 @@ export class Scheduler {
           !Number.isInteger(cap) || cap < 1 || cap > this.probeMax))
       throw Error("PROVIDER_CONCURRENCY_OVERRIDES 必须为供应商到有效并发数的映射");
     this.active = new Map();
+    this.concurrency = new ConcurrencyTrace(clock());
     this.controls = new Map();
     this.loads = new Map();
     this.stopped = false;
@@ -102,69 +174,94 @@ export class Scheduler {
     this.stopped = true;
     console.error("服务停止派发，持久化/调度异常:", e.message);
   }
+  // Rotate on actual admission, not on timer ticks. Otherwise two models
+  // sharing a channel paced at twice the polling interval can starve one another.
+  #readyJobs() {
+    const jobs = this.s.all(
+      `SELECT j.id,j.state,m.task,r.config approvedConfig,json_extract(r.body,'$.itemId') approvedItem
+       FROM jobs j LEFT JOIN task_jobs m ON j.id=m.job
+       LEFT JOIN budget_risks r ON r.job=j.id AND r.approved=1
+       WHERE j.state IN ('preflight','running') ORDER BY j.created,j.rowid`,
+    );
+    for (const job of jobs) this.#turns.set(job.id, job);
+    if (this.#turns.size > jobs.length) {
+      const live = new Set(jobs.map(job => job.id));
+      for (const id of this.#turns.keys()) if (!live.has(id)) this.#turns.delete(id);
+    }
+    return jobs.length > 1 ? [...this.#turns.values()] : jobs;
+  }
+  #nextItem(c, approvedItem, now) {
+    // A manually selected sample may be neither the first batch nor
+    // the first queued row. Never transfer its authorization to either.
+    if (approvedItem)
+      return this.s.get(
+        "SELECT * FROM items WHERE id=? AND config=? AND state IN ('queued','waiting') AND next<=?",
+        approvedItem, c.id, now,
+      );
+    if (c.checked)
+      return this.s.get(
+        "SELECT * FROM items WHERE config=? AND state IN ('queued','waiting') AND next<=? ORDER BY id LIMIT 1",
+        c.id, now,
+      );
+    return this.s.get("SELECT * FROM items WHERE config=? AND state!='skipped' ORDER BY id LIMIT 1", c.id);
+  }
   tick() {
     if (this.stopped) return false;
     this.batches.tick();
+    if (this.active.size < this.globalMax) dispatchSingles(this);
     if (this.active.size >= this.globalMax) return true;
-    const jobs = this.s.all(
-      "SELECT * FROM jobs WHERE state IN ('preflight','running') ORDER BY created",
-    );
-    // Rotate jobs each tick so an older job cannot monopolize a provider.
-    this.cursor = ((this.cursor || 0) + 1) % Math.max(1, jobs.length);
-    jobs.push(...jobs.splice(0, this.cursor));
+    const jobs = this.#readyJobs();
     let online = false;
     for (const job of jobs) {
       if (this.active.size >= this.globalMax) break;
-      let configs = this.s.all(
-        "SELECT * FROM configs WHERE job=? ORDER BY rowid",
-        job.id,
+      if (pauseForBudget(this.s, job.id)) continue;
+      const configs = this.s.all(
+        job.state === "preflight"
+          ? "SELECT * FROM configs WHERE job=? AND checked=0 ORDER BY rowid LIMIT 1"
+          : `SELECT * FROM configs c WHERE job=? AND (checked=0 OR EXISTS(
+              SELECT 1 FROM items WHERE config=c.id AND state IN ('queued','waiting') AND next<=?
+            )) ORDER BY rowid`,
+        job.id, ...(job.state === "preflight" ? [] : [this.clock()]),
       );
       if (job.state === "preflight") {
-        configs = configs.filter((c) => !c.checked);
         if (!configs.length) {
+          online = true;
           this.s.run(
-            "UPDATE jobs SET state='running',error=NULL WHERE id=?",
+            "UPDATE jobs SET state='running',error=NULL WHERE id=? AND state='preflight'",
             job.id,
           );
           continue;
         }
         if ([...this.active.values()].some((x) => x.job === job.id)) continue;
-        configs = [configs[0]];
       }
+      let dispatched = false;
       for (const c of configs) {
         if (this.active.size >= this.globalMax) break;
+        if (job.approvedConfig && c.id !== job.approvedConfig) continue;
+        c.task = job.task;
         const config = JSON.parse(c.body);
         if (config.execution === "batch") {
-          this.batches.dispatch(c, config);
+          if (this.batches.dispatch(c, config)) dispatched = true;
           continue;
         }
-        online = true;
         const scope = controlKey(config),
           control = this.control(scope);
         const now = this.clock();
+        if (control.cooldown > now) continue;
+        online = true;
         if (
-          control.cooldown > now ||
           control.next > now ||
           this.inFlight(scope) >= control.cap
         )
           continue;
-        const row = c.checked
-          ? this.s.get(
-              "SELECT * FROM items WHERE config=? AND state IN ('queued','waiting') AND next<=? ORDER BY id LIMIT 1",
-              c.id,
-              now,
-            )
-          : this.s.get(
-              "SELECT * FROM items WHERE config=? AND state!='skipped' ORDER BY id LIMIT 1",
-              c.id,
-            );
+        const row = this.#nextItem(c, job.approvedItem, now);
         if (
           row &&
           (!["queued", "waiting"].includes(row.state) || row.next > now)
         ) {
           if (row.state === "held" && !c.checked) {
             this.s.run(
-              "UPDATE jobs SET state='preflight_blocked',error=? WHERE id=?",
+              "UPDATE jobs SET state='preflight_blocked',error=? WHERE id=? AND state IN ('preflight','running')",
               row.error,
               job.id,
             );
@@ -174,12 +271,17 @@ export class Scheduler {
         }
         if (!row) {
           // The unchecked query above includes every non-skipped state.
-          if (!c.checked) this.s.run("UPDATE configs SET checked=1 WHERE id=?", c.id);
+          if (!job.approvedItem && !c.checked) this.s.run("UPDATE configs SET checked=1 WHERE id=?", c.id);
           continue;
         }
         if (!c.checked && [...this.active.values()].some(a => a.config === c.id)) continue;
-        this.dispatch(row, c, config);
+        if (!this.dispatch(row, c, config, job.approvedItem ? "once" : "full")) continue;
+        dispatched = true;
         control.next = now + control.interval;
+      }
+      if (dispatched && jobs.length > 1) {
+        this.#turns.delete(job.id);
+        this.#turns.set(job.id, job);
       }
       if (
         job.state === "running" &&
@@ -199,12 +301,27 @@ export class Scheduler {
         );
       }
     }
-    return online || this.active.size > 0 || jobs.some(j => j.state === "preflight");
+    return online || this.active.size > 0;
   }
-  dispatch(item, c, config) {
+  runOne(job, itemId) {
+    if (this.stopped || this.fatal) throw Error("调度已停止");
+    if (!Number.isSafeInteger(itemId) || itemId <= 0) throw Error("请选择一条排队请求");
+    assertBudget(this.s, job);
+    scheduleSingle(this.s, job, itemId);
+  }
+  dispatch(item, c, config, mode) {
+    // An earlier sibling in this tick may have exhausted a shared cap. Only
+    // a still-pending single grant can dispatch while its job is paused.
+    if (mode !== "single" && !this.s.get("SELECT 1 FROM jobs WHERE id=? AND state IN ('running','preflight')", item.job))
+      return false;
+    if (!canDispatch(this.s, item.job, c, [item], this.flights, "online")) return false;
+    const single = mode === "single" || mode === "once";
     const id = randomUUID(),
       started = this.clock();
     this.s.tx(() => {
+      if (mode === "once")
+        this.s.run("INSERT OR REPLACE INTO single_runs(job,item,state) VALUES(?,?,'running')", item.job, item.id);
+      else if (single) this.s.run("UPDATE single_runs SET state='running' WHERE job=?", item.job);
       this.s.run(
         "UPDATE items SET state='running',attempts=attempts+1 WHERE id=?",
         item.id,
@@ -216,19 +333,21 @@ export class Scheduler {
         started,
         "running",
       );
-    });
+    }, { attemptJob: item.job });
     const abort = new AbortController();
     const scope = controlKey(config);
     const control = this.control(scope);
     const load = this.inFlight(scope) + 1;
+    this.flights.add(c);
     this.loads.set(scope, load);
     this.active.set(id, {
       provider: config.provider, scope, load, cap: control.cap, epoch: control.epoch,
-      started,
+      started, single,
       job: item.job,
       config: c.id,
       abort,
     });
+    this.concurrency.observe(started, this.active.size);
     Promise.resolve()
       .then(() =>
         this.call(config, JSON.parse(item.input), { signal: abort.signal }),
@@ -240,8 +359,10 @@ export class Scheduler {
       .catch((e) => this.storageFault(e))
       .finally(() => {
         this.active.delete(id);
+        this.concurrency.observe(this.clock(), this.active.size);
         this.loads.set(scope, this.inFlight(scope) - 1);
       });
+    return true;
   }
   finish(id, item, c, result, error) {
     const now = this.clock();
@@ -330,25 +451,42 @@ export class Scheduler {
           JSON.stringify(rec),
           item.job,
         );
+      chargeAttempt(this.s, item.job, c.body, capture, !error || classification.kind === "interrupted");
+      if (attempt.single) finishSingle(this, item, error ? null : result);
       this.save(scope);
-    });
+    }, { attemptJob: item.job });
+    this.flights.remove(item.job, c.id);
   }
   jobAction(id, action) {
+    this.s.requireDetails(id);
     const job = this.s.get("SELECT * FROM jobs WHERE id=?", id);
     if (!job) throw Error("Job 不存在");
     if (action === "pause") {
+      this.s.run("UPDATE budget_risks SET approved=0 WHERE job=?", id);
+      this.s.run("DELETE FROM single_runs WHERE job=? AND state='pending'", id);
+      this.s.run("DELETE FROM auto_runs WHERE job=?", id);
       this.s.run(
         "UPDATE jobs SET state='paused' WHERE id=? AND state IN ('preflight','running','preflight_blocked','needs_attention')",
         id,
       );
-    } else if (action === "resume") {
+    } else if (action === "complete") {
+      // Finishing a drained, paused job must never authorize newly appended rows.
+      const result = this.s.run(`UPDATE jobs SET state='completed',error=NULL WHERE id=? AND state='paused'
+        AND NOT EXISTS(SELECT 1 FROM items WHERE job=? AND state NOT IN ('succeeded','skipped'))`, id, id);
+      if (!result.changes) throw Error("仍有未完成的请求");
+    } else if (action === "resume" || action === "continue") {
       if (job.state === "importing") throw Error("正在导入");
+      // A manual pause can outlive all of the final in-flight results.
+      // Allow closing such a job without increasing its spending limit.
+      if (this.s.get("SELECT 1 FROM items WHERE job=? AND state IN ('queued','waiting','held') LIMIT 1", id))
+        assertBudget(this.s, id);
+      if (this.s.get("SELECT 1 FROM single_runs WHERE job=? AND state!='done'", id))
+        throw Error("请等待单条运行结束");
       if (this.s.get("SELECT 1 FROM native_batches WHERE job=? AND phase='uncertain'", id))
         throw Error("请先核对 Batch 提交状态并关联远端 ID，或确认放弃关联");
       for (const { provider } of this.s.all(`SELECT DISTINCT provider FROM native_batches WHERE
           job=? AND phase='pending' AND json_extract(error,'$.kind')='auth'`, id))
         if (!this.reloadCredentials(provider)) throw Error(keyVariable(provider) + " 未配置");
-      this.s.run("UPDATE native_batches SET next=0 WHERE job=? AND phase='pending' AND error IS NOT NULL", id);
       const authItems = this.s.all(
         `SELECT i.id,c.body FROM items i JOIN configs c ON c.id=i.config
          WHERE i.job=? AND i.state='held' AND json_extract(i.error,'$.kind')='auth'`,
@@ -356,22 +494,29 @@ export class Scheduler {
       );
       for (const provider of new Set(authItems.map(i => JSON.parse(i.body).provider))) {
         if (!this.reloadCredentials(provider))
-          throw Error(`${keyVariable(provider)} 未配置；请补充 .env 后再次恢复`);
+          throw Error(`${keyVariable(provider)} 未配置，请在设置中添加密钥后恢复`);
       }
       this.s.tx(() => {
-        const now = this.clock();
-        const providers = this.s.all(
-          `SELECT DISTINCT c.body FROM items i JOIN configs c ON c.id=i.config
-           WHERE i.job=? AND i.state NOT IN ('succeeded','skipped')`, id,
-        );
-        for (const scope of new Set(providers.map(r => controlKey(JSON.parse(r.body))))) {
-          const ctl = this.control(scope);
-          ctl.resume(now);
-          this.save(scope);
+        this.s.run("DELETE FROM single_runs WHERE job=?", id);
+        // Ordinary approval must not reset the provider window shared with
+        // other jobs. Only the explicit release-waits action overrides it.
+        this.s.run(`UPDATE native_batches SET next=0 WHERE job=? AND phase='pending'
+          AND error IS NOT NULL AND (? OR json_extract(error,'$.kind')='auth')`, id, Number(action === "resume"));
+        if (action === "resume") {
+          const now = this.clock();
+          const providers = this.s.all(
+            `SELECT DISTINCT c.body FROM items i JOIN configs c ON c.id=i.config
+             WHERE i.job=? AND i.state NOT IN ('succeeded','skipped')`, id,
+          );
+          for (const scope of new Set(providers.map(r => controlKey(JSON.parse(r.body))))) {
+            const ctl = this.control(scope);
+            ctl.resume(now);
+            this.save(scope);
+          }
+          this.s.run(
+            "UPDATE items SET next=0 WHERE job=? AND state IN ('queued','waiting') AND next<>0", id,
+          );
         }
-        this.s.run(
-          "UPDATE items SET next=0 WHERE job=? AND state IN ('queued','waiting') AND next<>0", id,
-        );
         for (const item of authItems) {
           this.s.run(
             "UPDATE items SET state='queued',attempts=0,interruptions=0,free_failures=0,next=0,error=NULL WHERE id=?",
@@ -398,54 +543,42 @@ export class Scheduler {
       action,
     );
   }
-  itemAction(id, action, patch = {}) {
+  // A confirmation only authorizes the reviewed scope. Check the current
+  // selection before reloading credentials or mutating any requests.
+  checkScope(job, count, { expectedCount, expectedJobState, expectedActionId }) {
+    if ((expectedCount !== undefined && count !== expectedCount) ||
+        (expectedJobState !== undefined && job.state !== expectedJobState) ||
+        (expectedActionId !== undefined && expectedActionId !==
+          (this.s.get("SELECT id FROM actions WHERE job=? ORDER BY time DESC,id DESC LIMIT 1", job.id)?.id ?? null)))
+      throw Error("任务或操作范围已变化，请刷新后重新确认");
+  }
+  itemAction(id, action, patch = {}, expected = {}) {
     const i = this.s.get("SELECT * FROM items WHERE id=?", id);
     if (!i) throw Error("条目不存在");
+    if ((expected.jobId !== undefined && expected.jobId !== i.job) ||
+        (expected.expectedState !== undefined && expected.expectedState !== i.state))
+      throw Error("请求已变化，请刷新后重新确认");
     if (i.state === "running") throw Error("在途请求不可修改，请等待完成");
     if (!["held", "waiting", "skipped"].includes(i.state))
       throw Error("只能处置挂起、等待或跳过的条目");
-    if (!["retry", "skip", "refuse"].includes(action)) throw Error("未知操作");
-    if (action === "refuse") {
-      if (!patch || Object.keys(patch).length) throw Error("标记拒答不支持修改配置或 prompt");
-      return this.s.tx(() => {
-        const detail = {
-          reason: "Operator marked this item as a refusal and a successful outcome.",
-          previousState: i.state,
-          originalError: i.error ? JSON.parse(i.error) : null,
-        };
-        const result = {
-          partial: "I cannot answer.", reasoning: "", finishReason: "stop",
-          manualRefusal: true, manualRefusalReason: detail,
-        };
-        this.s.run(
-          "UPDATE items SET state='succeeded',next=0,error=NULL,result=? WHERE id=?",
-          JSON.stringify(result), id,
-        );
-        this.s.run("UPDATE configs SET checked=1 WHERE id=?", i.config);
-        this.s.run(
-          "INSERT INTO actions(item,job,time,action,detail) VALUES(?,?,?,?,?)",
-          id, i.job, this.clock(), "manual_refusal", JSON.stringify(detail),
-        );
-        const job = this.s.get("SELECT * FROM jobs WHERE id=?", i.job);
-        if (["preflight_blocked", "needs_attention"].includes(job.state)) {
-          const unchecked = this.s.get("SELECT 1 FROM configs WHERE job=? AND checked=0 LIMIT 1", i.job);
-          this.s.run("UPDATE jobs SET state=?,error=NULL WHERE id=?", unchecked ? "preflight" : "running", i.job);
-        }
-        this.finishResolvedJob(i.job);
-      });
-    }
+    if (!["retry", "skip"].includes(action)) throw Error("未知操作");
+    const job = this.s.get("SELECT * FROM jobs WHERE id=?", i.job);
+    this.checkScope(job, 1, expected);
+    const replacement = patch.config && validateConfig(patch.config);
+    if (replacement) checkModelEdit(this.s, i.job, new Set([i.config]), 1, replacement);
     if (action === "retry" && JSON.parse(i.error || "null")?.kind === "auth") {
-      const config = patch.config ? validateConfig(patch.config) : JSON.parse(
+      const config = replacement || JSON.parse(
         this.s.get("SELECT body FROM configs WHERE id=?", i.config).body,
       );
       if (!this.reloadCredentials(config.provider))
-        throw Error(`${keyVariable(config.provider)} 未配置；请补充 .env 后再次重试`);
+        throw Error(`${keyVariable(config.provider)} 未配置，请配置密钥后重试`);
     }
     this.s.tx(() => {
       let cid = i.config,
         input = i.input;
-      if (patch.config) {
-        const conf = canonical(validateConfig(patch.config));
+      if (replacement) {
+        const conf = canonical(replacement);
+        preserveCharges(this.s, [i]);
         cid = randomUUID();
         this.s.run(
           "INSERT INTO configs(id,job,batch,fingerprint,body) VALUES(?,?,?,?,?)",
@@ -482,7 +615,6 @@ export class Scheduler {
         action,
         JSON.stringify(patch),
       );
-      const job = this.s.get("SELECT * FROM jobs WHERE id=?", i.job);
       if (
         action === "retry" &&
         ["preflight_blocked", "needs_attention", "completed"].includes(
@@ -507,9 +639,15 @@ export class Scheduler {
   }
   bulkAction(jobId, body = {}) {
     if (!body || typeof body !== "object" || Array.isArray(body) ||
-        Object.keys(body).some(key => !["action", "ids", "state"].includes(key)))
+        Object.keys(body).some(key => !["action", "ids", "state", "batch", "runOne",
+          "expectedCount", "expectedJobState", "expectedActionId"].includes(key)))
       throw Error("批量处置仅接受 action 和 ids / state 范围，不支持修改配置");
-    const { action, ids, state } = body;
+    const { action, ids, state, batch, runOne = false } = body;
+    if (typeof runOne !== "boolean" ||
+        (runOne && (action !== "retry" || !Array.isArray(ids) || ids.length !== 1)))
+      throw Error("请指定单条运行失败的请求");
+    if (batch !== undefined && (typeof batch !== "string" || !batch || ids !== undefined))
+      throw Error("批次筛选需要指定状态");
     if (!["retry", "skip"].includes(action)) throw Error("批量操作仅支持 retry / skip");
     if ((ids !== undefined) === (state !== undefined))
       throw Error("请选择 ids 或 state 其中一种批量范围");
@@ -524,11 +662,16 @@ export class Scheduler {
       if (!job) throw Error("Job 不存在");
       const rows = this.s.all(
         `SELECT i.id,i.state,i.error,c.body FROM items i JOIN configs c ON c.id=i.config
-         WHERE i.job=? AND ${ids !== undefined ? `i.id IN (${ids.map(() => "?").join(",")})` : "i.state=?"}`,
-        jobId, ...(ids !== undefined ? ids : [state]),
+         WHERE i.job=? AND ${ids !== undefined ? `i.id IN (${ids.map(() => "?").join(",")})` : "i.state=?"}${batch ? " AND c.batch=?" : ""}`,
+        jobId, ...(ids !== undefined ? ids : [state]), ...(batch ? [batch] : []),
       );
       if (ids !== undefined && rows.length !== ids.length)
         throw Error("所选条目不存在或不属于当前 Job；未执行批量操作");
+      this.checkScope(job, rows.length, body);
+      if (runOne && (job.state !== "paused" || rows[0].state !== "held" ||
+          !this.s.get("SELECT 1 FROM single_runs WHERE job=? AND item=? AND state='done'", jobId, ids[0]) ||
+          this.s.get("SELECT 1 FROM items WHERE job=? AND state='held' AND id!=? LIMIT 1", jobId, ids[0])))
+        throw Error("单条重试要求任务已暂停，且仅该请求挂起");
       if (rows.some(row => !eligible.includes(row.state)))
         throw Error("所选条目包含执行中、已成功或排队项；请刷新后重新选择，未执行批量操作");
       if (action === "retry") {
@@ -553,18 +696,14 @@ export class Scheduler {
         this.s.run("UPDATE jobs SET state=?,error=NULL WHERE id=?",
           job.state === "preflight_blocked" ? "preflight" : "running", jobId);
       if (rows.length && action === "skip") this.finishResolvedJob(jobId);
+      if (runOne) this.runOne(jobId, ids[0]);
       return { count: rows.length };
     });
   }
   deleteJob(jobId) {
-    const job = this.s.get("SELECT * FROM jobs WHERE id=?", jobId);
-    if (!job) throw Error("Job 不存在");
-    if (
-      [...this.active.values()].some((a) => a.job === jobId) ||
-      this.s.get("SELECT 1 FROM items WHERE job=? AND state='running' LIMIT 1", jobId)
-    )
-      throw Error("任务仍有在途请求，请先暂停并等待在途请求结束");
+    assertDeletable(this, jobId);
     this.s.tx(() => {
+      retainTaskCharges(this.s, jobId);
       this.s.run("DELETE FROM actions WHERE job=?", jobId);
       this.s.run("DELETE FROM items WHERE job=?", jobId);
       this.s.run("DELETE FROM configs WHERE job=?", jobId);
@@ -575,7 +714,7 @@ export class Scheduler {
     if (!body || typeof body !== "object" || Array.isArray(body))
       throw Error("无效请求体");
     const { action, ids, state, batch } = body;
-    if (!["refuse", "patch_config"].includes(action))
+    if (action !== "patch_config")
       throw Error("不支持的批量操作");
     if (
       ids !== undefined &&
@@ -589,85 +728,6 @@ export class Scheduler {
     if (batch !== undefined && (typeof batch !== "string" || !batch))
       throw Error("batch 无效");
 
-    if (action === "refuse") {
-      if ((ids !== undefined) === (state !== undefined))
-        throw Error("请选择 ids 或 state 其中一种批量范围");
-      const eligible = ["held", "waiting", "skipped"];
-      if (state !== undefined && !eligible.includes(state))
-        throw Error("批量标记拒答仅支持 held / waiting / skipped");
-      return this.s.tx(() => {
-        const job = this.s.get("SELECT * FROM jobs WHERE id=?", jobId);
-        if (!job) throw Error("Job 不存在");
-        const rows =
-          ids !== undefined
-            ? this.s.all(
-                `SELECT id,state,error,config FROM items WHERE job=? AND id IN (${ids.map(() => "?").join(",")})`,
-                jobId,
-                ...ids,
-              )
-            : batch
-              ? this.s.all(
-                  "SELECT i.id,i.state,i.error,i.config FROM items i JOIN configs c ON c.id=i.config WHERE i.job=? AND i.state=? AND c.batch=?",
-                  jobId,
-                  state,
-                  batch,
-                )
-              : this.s.all(
-                  "SELECT id,state,error,config FROM items WHERE job=? AND state=?",
-                  jobId,
-                  state,
-                );
-        if (ids !== undefined && rows.length !== ids.length)
-          throw Error("所选条目不存在或不属于当前 Job；未执行批量操作");
-        if (rows.some((row) => !eligible.includes(row.state)))
-          throw Error("所选条目包含执行中、已成功或排队项；请刷新后重新选择，未执行批量操作");
-        for (const row of rows) {
-          const detail = {
-            reason: "Operator marked this item as a refusal and a successful outcome.",
-            previousState: row.state,
-            originalError: row.error ? JSON.parse(row.error) : null,
-            bulk: true,
-          };
-          const result = {
-            partial: "I cannot answer.",
-            reasoning: "",
-            finishReason: "stop",
-            manualRefusal: true,
-            manualRefusalReason: detail,
-          };
-          this.s.run(
-            "UPDATE items SET state='succeeded',next=0,error=NULL,result=? WHERE id=?",
-            JSON.stringify(result),
-            row.id,
-          );
-          this.s.run(
-            "INSERT INTO actions(item,job,time,action,detail) VALUES(?,?,?,?,?)",
-            row.id,
-            jobId,
-            this.clock(),
-            "manual_refusal",
-            JSON.stringify(detail),
-          );
-        }
-        for (const cid of new Set(rows.map((r) => r.config)))
-          this.s.run("UPDATE configs SET checked=1 WHERE id=?", cid);
-        if (rows.length && ["preflight_blocked", "needs_attention"].includes(job.state)) {
-          const unchecked = this.s.get(
-            "SELECT 1 FROM configs WHERE job=? AND checked=0 LIMIT 1",
-            jobId,
-          );
-          this.s.run(
-            "UPDATE jobs SET state=?,error=NULL WHERE id=?",
-            unchecked ? "preflight" : "running",
-            jobId,
-          );
-        }
-        if (rows.length) this.finishResolvedJob(jobId);
-        return { count: rows.length };
-      });
-    }
-
-    // action === "patch_config"
     const shouldRetry = body.retry === undefined ? true : body.retry;
     if (typeof shouldRetry !== "boolean") throw Error("retry 必须是 boolean");
     if (ids !== undefined && (state !== undefined || batch !== undefined))
@@ -682,6 +742,7 @@ export class Scheduler {
     return this.s.tx(() => {
       const job = this.s.get("SELECT * FROM jobs WHERE id=?", jobId);
       if (!job) throw Error("Job 不存在");
+      if (job.state === "importing") throw Error("正在导入");
       let rows;
       if (ids !== undefined) {
         rows = this.s.all(
@@ -710,15 +771,12 @@ export class Scheduler {
           ...params,
         );
       }
+      this.checkScope(job, rows.length, body);
       if (!rows.length) return { count: 0 };
 
-      if (
-        shouldRetry &&
-        rows.some((r) => JSON.parse(r.error || "null")?.kind === "auth") &&
-        !this.reloadCredentials(validated.provider)
-      )
-        throw Error(`${keyVariable(validated.provider)} 未配置；批量修改未执行`);
-
+      const pending = this.s.get("SELECT item FROM single_runs WHERE job=? AND state='pending'", jobId);
+      if (pending && rows.some(row=>row.id === pending.item))
+        throw Error("单条请求正在排队，请先暂停再修改配置");
       const byOldConfig = new Map();
       for (const r of rows) {
         let group = byOldConfig.get(r.config);
@@ -728,6 +786,14 @@ export class Scheduler {
         }
         group.items.push(r);
       }
+      checkModelEdit(this.s, jobId, byOldConfig, rows.length, validated);
+      if (
+        shouldRetry &&
+        rows.some((r) => JSON.parse(r.error || "null")?.kind === "auth") &&
+        !this.reloadCredentials(validated.provider)
+      )
+        throw Error(`${keyVariable(validated.provider)} 未配置；批量修改未执行`);
+      preserveCharges(this.s, rows);
 
       const targetConfigId = new Map();
       for (const [oldCid, group] of byOldConfig) {

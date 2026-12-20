@@ -4,32 +4,41 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { requestTransport, timeoutError } from "./request-transport.js";
-import { endpoint, keyVariables } from "./endpoints.js";
+import { normalizeUsage } from "./usage.js";
+import { endpoint, keyVariables, providerKey, providerOverrides } from "./endpoints.js";
 import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { normalizeThinking, validateConfig } from "./policy.js";
 const credentialSecrets = new Set();
+// Keep a bounded redaction history for failures from requests already sent
+// with a key that was rotated or removed before the response arrived.
+function rememberSecret(key) {
+  if (!key || credentialSecrets.has(key)) return;
+  if (credentialSecrets.size >= 128) credentialSecrets.delete(credentialSecrets.values().next().value);
+  credentialSecrets.add(key);
+}
 export function credential(provider, optional = false) {
   const names = keyVariables(provider);
-  const key = names.map(name => process.env[name]?.trim()).find(Boolean);
+  const key = providerKey(provider);
   if (!key && !optional)
-    throw Object.assign(Error(names.join(" / ") + " 未配置；请补充 .env 后点击恢复或重试"), {
+    throw Object.assign(Error(names.join(" / ") + " 未配置，请在平台设置中添加密钥"), {
       kind: "auth", code: "MISSING_API_KEY",
     });
-  if (key) credentialSecrets.add(key);
+  rememberSecret(key);
   return key;
 }
 
 export function refreshCredentials(provider, envPath = ".env") {
+  if (providerOverrides().has(provider)) return Boolean(providerKey(provider));
   try {
     const env = parseEnv(readFileSync(envPath, "utf8"));
     const name = keyVariables(provider).find(k => env[k]?.trim());
     const value = name && env[name].trim();
     // Explicit recovery adopts a newly supplied key without changing other settings.
     if (value) {
-      if (process.env[name]?.trim()) credentialSecrets.add(process.env[name].trim());
+      rememberSecret(process.env[name]?.trim());
       process.env[name] = value;
-      credentialSecrets.add(value);
+      rememberSecret(value);
     }
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
@@ -99,12 +108,14 @@ function redact(message) {
   for (const [name, value] of Object.entries(process.env))
     if (name.endsWith("_API_KEY") && value) s = s.replaceAll(value, "[REDACTED]");
   for (const key of credentialSecrets) s = s.replaceAll(key, "[REDACTED]");
+  for (const { apiKey } of providerOverrides().values())
+    if (apiKey) s = s.replaceAll(apiKey, "[REDACTED]");
   return s.slice(0, 12000);
 }
 export function errorRecord(e) {
   return {
     kind: e.kind,
-    code: e.code,
+    code: typeof e.code === "string" ? redact(e.code) : e.code,
     message: redact(e.message),
     status: e.statusCode || e.status,
     body: e.responseBody ? redact(e.responseBody) : undefined,
@@ -236,14 +247,10 @@ export async function invoke(c, q, { signal, localFetch } = {}) {
       throw Object.assign(Error("模型未返回有效文本"), { kind: "output" });
     if (capture.logprobs && capture.partial && !capture.logprobs.content.length)
       throw parameterError("请求了 logprobs，但模型没有返回输出 Token 概率");
-    const u = await result.totalUsage;
-    if (u)
-      capture.usage = {
-        ...capture.usage,
-        inputTokens: u.inputTokens,
-        outputTokens: u.outputTokens,
-        totalTokens: u.totalTokens,
-      };
+    if (!capture.usage) {
+      const u = await result.totalUsage;
+      if (u?.inputTokens || u?.outputTokens) capture.usage = normalizeUsage(u);
+    }
     return { ...capture, finishReason: finish, toolCalls };
   } catch (e) {
     const cause = combined.aborted ? combined.reason

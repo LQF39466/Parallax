@@ -4,6 +4,8 @@ import { BatchAPI, encodeBatchBody, decodeBatchResult, remoteId } from "./batch-
 import { batchEndpoint } from "./endpoints.js";
 import { bodyOptions, credential, errorRecord } from "./providers.js";
 import { classify, contentFilteredResult } from "./retry.js";
+import { batchMeter, jobBudgetBlock, pauseForBudget } from "./budget.js";
+import { canDispatch, canPrepareBatch } from "./budget-guard.js";
 
 const POLL_MS = 60_000;
 const MAX_WORKERS = 4;
@@ -48,6 +50,7 @@ export class BatchRunner {
 
   dispatch(c, config) {
     if (this.active.has(c.id)) return;
+    if (!this.s.get("SELECT 1 FROM jobs WHERE id=? AND state IN ('running','preflight')", c.job)) return;
     if (this.s.get("SELECT 1 FROM native_batches WHERE job=? AND phase='uncertain'", c.job)) {
       this.block(c.job, JSON.stringify({ kind: "uncertain", message: "请先核对 Batch 提交状态" }));
       return;
@@ -69,9 +72,11 @@ export class BatchRunner {
       return;
     }
     if (!first || this.active.size >= MAX_WORKERS) return;
+    if (!canPrepareBatch(s, c.job, c, this.scheduler.flights)) return;
     if (s.get(`SELECT count(*) n FROM native_batches WHERE provider=?
       AND phase IN ('creating','pending','uncertain')`, config.provider).n >= MAX_OPEN) return;
     this.launch(c.id, () => this.submit(c, config, first.id));
+    return true;
   }
 
   block(job, error) {
@@ -98,9 +103,13 @@ export class BatchRunner {
     try {
       api = new BatchAPI(config, signal);
       // Bound both row count and payload. Never load an unbounded job into memory.
+      // Leave room for the OpenCode JSON envelope. Larger uploads require explicit batchSize.
+      const maxBytes = config.batchSize > 5000 && config.provider === "opencode"
+        ? 64 * 1024 * 1024 - 65536
+        : config.batchSize > 5000 && config.provider === "mimo" ? 128_000_000 : MAX_BYTES;
       const limit = config.batchSize ?? (api.kind === "google" ? 250 : 1000);
       while (items.length < limit) {
-        const item = s.get(`SELECT id,input FROM items INDEXED BY batch_queue WHERE config=? AND id>=?
+        const item = s.get(`SELECT id,input,state,error FROM items INDEXED BY batch_queue WHERE config=? AND id>=?
           AND state IN ('queued','waiting') AND next<=? ORDER BY id LIMIT 1`, c.id, current, this.clock());
         if (!item) break;
         current = item.id;
@@ -108,8 +117,8 @@ export class BatchRunner {
         const attempt = randomUUID();
         const entry = api.entry(attempt, body);
         bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
-        if (bytes > MAX_BYTES) {
-          if (!items.length) throw Error("单项 Batch 请求超过 12 MB");
+        if (bytes > maxBytes) {
+          if (!items.length) throw Error("单项请求超过 Batch 字节上限");
           break;
         }
         entries.push(entry);
@@ -125,13 +134,16 @@ export class BatchRunner {
     }
     // Re-check optimistic reads after asynchronous encoding, including pause/edit races.
     if (!items.length || signal.aborted || this.scheduler.stopped ||
+        pauseForBudget(s, c.job) ||
         !s.get(`SELECT 1 FROM jobs j JOIN configs c ON c.job=j.id WHERE j.state='running'
           AND c.id=? AND c.fingerprint=?`, c.id, c.fingerprint) ||
         items.some(i => !s.get(`SELECT 1 FROM items WHERE id=? AND config=? AND input=?
-          AND state IN ('queued','waiting')`, i.id, c.id, i.input))) return;
+          AND state=?`, i.id, c.id, i.input, i.state))) return;
     if (s.get(`SELECT count(*) n FROM native_batches WHERE provider=?
       AND phase IN ('creating','pending','uncertain')`, config.provider).n >= MAX_OPEN) return;
 
+    const { flights } = this.scheduler;
+    if (!canDispatch(s, c.job, c, items, flights, "batch")) return;
     const started = this.clock();
     s.tx(() => {
       s.run(`INSERT INTO native_batches(id,job,config,provider,total,created,phase)
@@ -143,15 +155,41 @@ export class BatchRunner {
       }
     });
 
+    flights.add(c, items.length);
+    const postponed = Error("已暂停提交，未创建远端 Batch");
     let sent = false, remote;
     try {
       remote = await api.submit("llm-req-" + id, entries, () => {
+        // Uploading a file can take minutes. Check again before the paid
+        // create call even if this shard already owns every queued row.
         if (signal.aborted || this.scheduler.stopped ||
-            !s.get("SELECT 1 FROM jobs WHERE id=? AND state='running'", c.job))
-          throw Error("已暂停提交，未创建远端 Batch");
+            !s.get("SELECT 1 FROM jobs WHERE id=? AND state='running'", c.job) ||
+            jobBudgetBlock(s, c.job)) throw postponed;
+        // The proposed shard counts once, even when another shard of this
+        // config is already being processed upstream. No await in this gap.
+        flights.remove(c.job, c.id, items.length);
+        try {
+          if (!canDispatch(s, c.job, c, items, flights, "create")) throw postponed;
+        } finally {
+          flights.add(c, items.length);
+        }
         sent = true;
       });
     } catch (e) {
+      if (e === postponed) {
+        // The file upload alone is not a model request. Return its exact
+        // rows to the queue without inventing failed attempts or retries.
+        s.tx(() => {
+          s.run("DELETE FROM native_batches WHERE id=?", id);
+          for (const i of items) {
+            s.run("DELETE FROM attempts WHERE id=?", i.attempt);
+            s.run("UPDATE items SET state=?,error=?,attempts=attempts-1 WHERE id=?", i.state, i.error, i.id);
+          }
+          pauseForBudget(s, c.job);
+        });
+        flights.remove(c.job, c.id, items.length);
+        return;
+      }
       if (e.code?.startsWith?.("ERR_SQLITE")) throw e;
       // No automatic replay after a lost acknowledgement, even on process restart.
       const uncertain = sent && !(e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 408);
@@ -250,12 +288,14 @@ export class BatchRunner {
   finish(id, phase, fallback) {
     const s = this.s;
     const now = this.clock();
+    const charges = batchMeter(s, id);
     for (const { attempt, item } of s.all(`SELECT n.attempt,a.item FROM native_items n
         JOIN attempts a ON n.attempt=a.id WHERE n.batch=?`, id)) {
       const raw = s.get("SELECT outcome FROM native_items WHERE attempt=?", attempt).outcome;
       const { result, error } = JSON.parse(raw || "{}");
       const capture = result || error?.capture || {};
       const message = result ? null : error ? JSON.stringify(error.record) : fallback;
+      charges?.add(capture, Boolean(result) || ["interrupted","uncertain"].includes(JSON.parse(message || "null")?.kind));
       s.run(`UPDATE attempts SET ended=?,state=?,error=?,usage=?,cost=?,currency=?,request_id=?,partial=?
         WHERE id=?`, now, result ? "succeeded" : "failed", message,
         capture.usage ? JSON.stringify(capture.usage) : null, capture.cost ?? null, capture.currency ?? null,
@@ -265,7 +305,9 @@ export class BatchRunner {
         result ? "succeeded" : "held", message, result ? JSON.stringify(result) : null, item);
     }
     s.run("UPDATE native_items SET outcome=NULL WHERE batch=?", id);
-    s.run("UPDATE native_batches SET phase=?,error=?,next=0 WHERE id=?", phase, fallback, id);
+    const shard = s.get("UPDATE native_batches SET phase=?,error=?,next=0 WHERE id=? RETURNING job,config,total", phase, fallback, id);
+    charges?.commit();
+    this.scheduler.flights.remove(shard.job, shard.config, shard.total);
   }
 
   action(job, id, { action, remoteId: remote } = {}) {

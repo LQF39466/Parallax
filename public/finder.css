@@ -1,0 +1,244 @@
+#finder {
+  width: min(690px, 95vw);
+  height: min(calc(162px + var(--finder-rows, 7) * 62px), 86dvh);
+}
+#finder .finder-input,
+#finder footer,
+#finder .finder-keys {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+#finder .finder-input {
+  padding: 13px 15px 10px 22px;
+  gap: 12px;
+  color: var(--muted);
+}
+#finder .finder-input > svg {
+  width: 21px;
+  height: 21px;
+}
+#finder .finder-input:focus-within > svg {
+  color: var(--accent);
+}
+#finder input {
+  flex: 1;
+  min-width: 0;
+  font-size: 17px;
+  color: var(--text);
+  caret-color: var(--accent);
+  padding: 6px 0;
+  background: none;
+  outline: none;
+  border: 0;
+}
+#finder input::placeholder {
+  color: var(--muted);
+}
+#finder .segmented {
+  flex: none;
+  margin: 0 16px 10px;
+}
+#finder .segmented button {
+  flex: 1;
+  white-space: nowrap;
+  padding: 7px 2px;
+}
+#finder .finder-scroll {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 8px;
+  scrollbar-width: thin;
+}
+#finder .finder-empty {
+  display: grid;
+  height: 100%;
+  place-items: center;
+  font-size: var(--type-body);
+}
+#finder .finder-row {
+  --status: var(--accent);
+  display: flex;
+  align-items: center;
+  border-radius: 15px;
+  padding: 0 8px 0 14px;
+  cursor: pointer;
+  transition: background-color 0.16s;
+}
+#finder [data-status="issues"] {
+  --status: var(--bad);
+}
+#finder [data-status="review"] {
+  --status: var(--wait);
+}
+#finder [data-status="completed"] {
+  --status: var(--ok);
+}
+#finder [data-status="paused"] {
+  --status: var(--muted);
+}
+#finder .finder-row:hover,
+#finder .finder-row:focus-within {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+#finder .finder-row > a {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) minmax(100px, 22%) 82px;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  min-height: 62px;
+  gap: 13px;
+  border-radius: 10px;
+  outline-offset: -2px;
+}
+#finder .finder-mark,
+#finder .finder-action {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+#finder .finder-mark {
+  border-radius: 12px;
+  background: var(--glass);
+  box-shadow:
+    inset 0 0 0 1px var(--rim),
+    var(--shadow);
+  color: var(--accent);
+}
+#finder .finder-mark > * {
+  height: 21px;
+  width: 21px;
+}
+#finder .finder-name small,
+#finder .finder-state small {
+  margin-top: 2px;
+}
+#finder .finder-progress,
+#finder .finder-state {
+  min-width: 0;
+  text-align: right;
+  white-space: nowrap;
+}
+#finder .finder-progress small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+#finder .finder-progress i {
+  display: flex;
+  height: 4px;
+  background: var(--border);
+  border-radius: 5px;
+  margin-top: 5px;
+}
+#finder .finder-progress i i {
+  transition: width 0.35s ease;
+  background: var(--accent);
+  margin: 0;
+}
+#finder :is([data-status="completed"], [data-status="issues"]) .finder-progress i i {
+  background: var(--ok);
+}
+#finder .finder-progress i i:last-child {
+  background: var(--bad);
+}
+#finder .finder-state b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--type-caption);
+  font-weight: 550;
+  color: var(--status);
+}
+#finder .finder-action {
+  margin-left: 8px;
+}
+#finder .finder-action > svg {
+  width: 15px;
+  color: var(--idle);
+}
+#finder footer {
+  padding: 5px 16px 5px 22px;
+  border-top: 1px solid var(--border);
+  gap: 5px;
+  min-height: 48px;
+}
+#finder footer > small:first-child {
+  margin-right: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#finder .finder-keys {
+  margin-right: 6px;
+  gap: 5px;
+}
+#finder kbd {
+  color: var(--muted);
+  margin-left: 9px;
+  padding: 2px 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+}
+@media (max-width: 560px) {
+  #finder .finder-input {
+    gap: 7px;
+    padding: 10px 8px 7px 15px;
+  }
+  #finder input {
+    font-size: var(--type-section);
+  }
+  #finder .segmented {
+    margin: 0 8px 8px;
+  }
+  #finder .finder-row {
+    padding: 0 0 0 5px;
+  }
+  #finder .finder-row > a {
+    grid-template-columns: 29px minmax(0, 1fr) 74px;
+    grid-template-rows: auto 4px;
+    padding-block: 9px;
+    gap: 5px 9px;
+  }
+  #finder .finder-mark {
+    width: 29px;
+    height: 29px;
+  }
+  #finder .finder-mark > * {
+    width: 18px;
+    height: 18px;
+  }
+  #finder .finder-progress {
+    grid-area: 2 / 2 / 3 / -1;
+  }
+  #finder .finder-progress > i {
+    margin: 0;
+    height: 3px;
+  }
+  #finder .finder-progress i i {
+    height: 3px;
+  }
+  #finder .finder-progress small,
+  #finder .finder-keys {
+    display: none;
+  }
+  #finder .finder-action {
+    margin-left: 2px;
+  }
+  #finder footer {
+    padding-inline: 12px 8px;
+    gap: 2px;
+  }
+  #finder footer .link {
+    font-size: var(--type-caption);
+  }
+}
+@media (max-width: 360px) {
+  #finder .segmented button {
+    font-size: var(--type-meta);
+  }
+}

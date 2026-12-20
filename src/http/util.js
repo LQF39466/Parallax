@@ -1,15 +1,3 @@
-import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-
-const PUBLIC_DIR = fileURLToPath(new URL("../../public/", import.meta.url));
-const STATIC = {
-  "/": ["index.html", "text/html; charset=utf-8"],
-  "/app.js": ["app.js", "text/javascript; charset=utf-8"],
-  "/style.css": ["style.css", "text/css; charset=utf-8"],
-};
-const CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
-
 export class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -50,14 +38,6 @@ export function guardLocal(req, res) {
   }
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "no-referrer");
-  return true;
-}
-
-export async function serveStatic(res, pathname) {
-  const entry = STATIC[pathname];
-  if (!entry) return false;
-  res.writeHead(200, { "Content-Type": entry[1], "Content-Security-Policy": CSP });
-  res.end(await readFile(PUBLIC_DIR + entry[0]));
   return true;
 }
 

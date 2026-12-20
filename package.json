@@ -1,5 +1,5 @@
 {
-  "name": "local-llm-jobs",
+  "name": "parallax-local",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -7,15 +7,17 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "start": "node --env-file-if-exists=.env src/server.js",
-    "test": "node --test"
+    "start": "node --env-file-if-exists=.env src/server.js"
   },
   "dependencies": {
-    "ai": "^6.0.0",
-    "@ai-sdk/openai": "^3.0.0",
-    "@ai-sdk/openai-compatible": "^2.0.0",
     "@ai-sdk/anthropic": "^3.0.0",
     "@ai-sdk/google": "^3.0.0",
+    "@ai-sdk/openai": "^3.0.0",
+    "@ai-sdk/openai-compatible": "^2.0.0",
+    "@dpawlikowski/liquid-glass": "0.3.0",
+    "@lobehub/icons-static-svg": "1.107.0",
+    "ai": "^6.0.0",
+    "marked": "18.4.2",
     "undici": "^7.0.0"
   }
 }

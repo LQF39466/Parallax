@@ -4,332 +4,328 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>LLM Jobs · 本地调度</title>
+    <title>Parallax</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/liquid-glass.css" />
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/analytics.css" />
+    <link rel="stylesheet" href="/overview.css" />
+    <link rel="stylesheet" href="/inspector.css" />
+    <link rel="stylesheet" href="/catalog.css" />
+    <link rel="stylesheet" href="/billing.css" />
+    <link rel="stylesheet" href="/settings.css" />
+    <link rel="stylesheet" href="/storage.css" />
+    <link rel="stylesheet" href="/tasks.css" />
+    <link rel="stylesheet" href="/intervention.css" />
+    <link rel="stylesheet" href="/authorize.css" />
+    <link rel="stylesheet" href="/finder.css" />
+    <link rel="stylesheet" href="/notifications.css" />
+    <link rel="stylesheet" href="/motion.css" />
   </head>
   <body>
-    <header class="topbar">
-      <div class="brand">
-        <span class="logo">L</span>
-        <div class="brand-text">
-          <b>LLM Jobs</b>
-          <small class="brand-sub">LOCAL BATCH ENGINE</small>
+    <div class="wallpaper" aria-hidden="true"></div>
+    <button class="scrim" id="scrim" aria-label="收起侧栏" hidden></button>
+    <aside id="sidebar" class="liquid-glass liquid-glass--simple">
+      <a class="brand" href="#overview"><img width="36" height="36" src="/mark.svg" alt="" />Parallax</a>
+      <nav id="nav" aria-label="导航">
+        <a id="home" class="nav" href="#overview"><i data-icon="overview"></i>任务概览</a>
+      </nav>
+      <div class="recent-head">
+        <h2>任务进度</h2>
+        <button class="link" id="find-all">全部任务<i data-icon="right"></i></button>
+      </div>
+      <div id="recent"></div>
+      <div class="side-foot">
+        <div class="foot-line">
+          <span id="connection" role="status">正在连接</span>
+          <button class="icon" id="theme" aria-label="切换主题"></button>
+          <a class="icon" id="settings-link" href="#settings" aria-label="设置" title="设置"
+            ><i data-icon="gear"></i
+          ></a>
         </div>
       </div>
-      <div class="row">
-        <span id="connection" class="conn" data-ok="true" title="实时连接正常"><i></i><span></span></span>
-        <button id="theme-toggle" class="btn ghost sm" type="button" title="切换明暗主题">◐ 跟随系统</button>
+    </aside>
+    <main>
+      <div id="banner" role="alert" hidden></div>
+      <div class="top">
+        <button id="menu" class="icon glass" aria-label="任务导航" aria-controls="sidebar">
+          <i data-icon="sidebar"></i>
+        </button>
+        <button id="back" class="icon glass" aria-label="返回" hidden><i data-icon="left"></i></button>
+        <div class="page-title">
+          <h1 id="title">任务概览</h1>
+          <span id="status"></span>
+        </div>
+        <div id="overview-tools" class="row">
+          <div id="scopes" class="segmented" role="group" aria-label="看板任务范围">
+            <button data-days="recent" aria-pressed="true" title="近 3 天活跃的任务，以及运行中和异常任务">
+              近期任务
+            </button>
+            <button data-days="all" aria-pressed="false">全部任务</button>
+          </div>
+          <button id="find" class="search" aria-label="查找任务">
+            <i data-icon="search"></i>查找任务<kbd>⌘ K</kbd>
+          </button>
+          <label id="model-search" class="search" hidden
+            ><i data-icon="search"></i
+            ><input id="search" type="search" aria-label="搜索模型" placeholder="搜索模型"
+          /></label>
+        </div>
+        <div id="task-tools" class="row" hidden></div>
+        <div id="job-tools" class="row liquid-glass liquid-glass--simple" hidden>
+          <button id="pause" class="btn"><i data-icon="pause"></i>暂停</button>
+          <button id="one" class="btn"><i data-icon="single"></i>单条运行</button>
+          <button id="resume" class="btn primary"></button>
+          <button id="export" class="btn"><i data-icon="download"></i>导出</button>
+          <button id="more" class="icon" aria-label="更多操作"><i data-icon="more"></i></button>
+        </div>
       </div>
-    </header>
-
-    <div id="banner" class="banner" role="alert" hidden></div>
-
-    <div class="layout">
-      <aside class="sidebar">
-        <div class="side-top">
-          <button id="nav-overview" class="nav selected" type="button">
-            <span>总览</span>
-            <span id="nav-attention-count" class="nav-pill" hidden></span>
-          </button>
-          <div class="side-head">
-            <h2 class="side-title">任务列表</h2>
-            <small id="side-scope" class="muted">近 3 天活跃</small>
-          </div>
-          <input id="job-search" class="input sm" type="search" placeholder="搜索任务名称..." aria-label="搜索任务名称" />
+      <div id="overview">
+        <div id="welcome" hidden></div>
+        <div id="dashboard" hidden>
+          <section id="load" class="surface instrument" aria-label="实时并发"></section>
+          <section id="outlay" class="surface instrument" aria-label="费用预测"></section>
+          <section id="leaders" class="surface instrument" aria-label="模型排行"></section>
+          <section id="history" class="surface chart-panel" aria-label="运行趋势"></section>
+          <section id="actions" class="surface" aria-label="任务操作"></section>
         </div>
-        <ul id="jobs" class="job-list"></ul>
-        <p id="jobs-empty" class="muted side-empty" hidden>暂无活跃任务</p>
-        <div class="side-foot">
-          <button id="toggle-archived" class="btn ghost sm full" type="button" aria-pressed="false">
-            显示历史任务 (0)
-          </button>
+        <section id="no-recent" class="surface empty" hidden>
+          近 3 天没有活跃任务 <button id="include-all" class="link">查看全部任务</button>
+        </section>
+        <section id="stats" class="stats" hidden></section>
+        <div id="task-review" hidden></div>
+        <div id="list-head" class="section-head">
+          <h2 id="list-title">近期任务</h2>
         </div>
-      </aside>
-
-      <main>
-        <!-- 总览 -->
-        <div id="overview">
-          <div class="page-head">
-            <div class="title">
-              <h1>运行总览</h1>
-              <span id="overview-subtitle" class="muted"></span>
-            </div>
-          </div>
-
-          <div id="kpis" class="kpis"></div>
-
-          <div class="section-head">
-            <h2 class="section-title">需要关注</h2>
-            <small id="attention-sub" class="muted"></small>
-          </div>
-          <div id="attention" class="card flush"></div>
-
-          <div class="section-head">
-            <h2 class="section-title">全局并发与限流控制器</h2>
-          </div>
-          <div id="overview-controls" class="card flush"></div>
+        <div id="list" class="surface"></div>
+        <div id="live" class="insights" hidden>
+          <section id="activity" class="surface chart-panel"></section>
+          <section id="task-leaders" class="surface instrument" aria-label="模型排行"></section>
         </div>
-
-        <!-- 任务详情 -->
-        <div id="detail" hidden>
-          <div class="page-head">
-            <div class="title-block">
-              <div class="title">
-                <h1 id="name"></h1>
-                <span id="state" class="badge"></span>
-              </div>
-              <div id="job-meta" class="job-meta"></div>
-            </div>
-            <div class="row">
-              <button id="pause" class="btn" type="button">暂停派发</button>
-              <button id="resume" class="btn" type="button" title="恢复任务并立即解除相关冷却及本任务等待">恢复派发</button>
-              <a id="export" class="btn">导出 JSONL</a>
-              <button id="delete-job" class="btn danger-ghost" type="button" title="删除此任务及关联数据">删除任务</button>
-            </div>
-          </div>
-
-          <section id="diagnosis" class="card diagnosis" hidden></section>
-
-          <section class="card">
-            <div class="progress-head">
-              <div class="row">
-                <b id="progress-text"></b>
-                <span id="progress-sub" class="muted"></span>
-              </div>
-              <small class="muted">点击下方状态可快速筛选明细</small>
-            </div>
-            <div id="progress" class="stack" aria-hidden="true"></div>
-            <div id="counts" class="legend"></div>
-          </section>
-
-          <div class="section-head">
-            <h2 class="section-title">批次、并发与用量</h2>
-          </div>
-          <div id="providers" class="card flush"></div>
-
-          <div id="items-section" class="section-head">
-            <h2 class="section-title">请求明细</h2>
-          </div>
-          <section class="card flush">
-            <div class="toolbar">
-              <div id="filters" class="tabs" role="tablist"></div>
-              <div class="row toolbar-right">
-                <select id="batch-filter" class="select sm" aria-label="按批次筛选">
-                  <option value="">全部批次</option>
-                </select>
-                <input id="item-search" class="input sm search-box" type="search" placeholder="搜索 Query ID / 错误 / 输出..." aria-label="搜索请求明细" />
-                <div class="pager">
-                  <button id="first" class="btn sm" type="button">首页</button>
-                  <button id="prev" class="btn sm" type="button">← 上一页</button>
-                  <span id="page-info" class="muted page-info"></span>
-                  <button id="next" class="btn sm" type="button">下一页 →</button>
-                </div>
-              </div>
-            </div>
-
-            <div id="bulk" class="bulk" hidden>
-              <span id="selected-count" class="bulk-count">已选 0 条</span>
-              <select id="bulk-scope" class="select sm" aria-label="批量处置范围">
-                <option value="selected">所选条目</option>
-                <option id="bulk-filtered-option" value="filtered" disabled>当前筛选全部（跨页）</option>
-              </select>
-              <button id="bulk-retry" class="btn sm" type="button" disabled>批量重试</button>
-              <button id="bulk-patch" class="btn sm" type="button" disabled>改配并重试…</button>
-              <button id="bulk-refuse" class="btn sm" type="button" disabled>批量标记拒答</button>
-              <button id="bulk-skip" class="btn sm" type="button" disabled>批量跳过</button>
-            </div>
-
-            <div class="table-wrap tall">
-              <table>
-                <thead>
-                  <tr>
-                    <th class="chk"><input id="select-page" type="checkbox" aria-label="选择本页可处置条目" /></th>
-                    <th>Query / 批次</th>
-                    <th>状态</th>
-                    <th>尝试 / 耗时</th>
-                    <th class="num">Token / 费用</th>
-                    <th>输出预览 / 错误诊断</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody id="items"></tbody>
-              </table>
-              <p id="items-empty" class="empty-row" hidden>没有符合条件的请求</p>
-            </div>
-          </section>
+      </div>
+      <div id="detail" hidden>
+        <div id="meta"></div>
+        <section id="job-stats" class="stats"></section>
+        <div id="diagnosis"></div>
+        <div id="sample"></div>
+        <div id="analytics" class="insights" hidden>
+          <section id="trend" class="surface chart-panel"></section>
+          <section id="distribution" class="surface breakdown"></section>
         </div>
-      </main>
-    </div>
-
-    <!-- 单条详情与处置弹窗 -->
-    <dialog id="modal">
+        <div class="section-head" id="data-toolbar">
+          <div id="data-switch" class="segmented" role="group" aria-label="详情视图">
+            <button data-panel="requests" aria-pressed="true">请求明细</button>
+            <button data-panel="models" aria-pressed="false">配置与批次</button>
+          </div>
+          <div class="row" id="table-tools">
+            <select class="input" id="batch-filter" aria-label="批次"></select>
+            <label class="search"
+              ><i data-icon="search"></i
+              ><input
+                type="search"
+                id="item-search"
+                placeholder="搜索 ID、输出或错误"
+                aria-label="搜索 ID、输出或错误"
+            /></label>
+            <button class="icon" id="refresh" aria-label="刷新明细" title="刷新明细">
+              <i data-icon="refresh"></i>
+            </button>
+          </div>
+        </div>
+        <section id="models" class="surface" hidden aria-label="配置与批次">
+          <div id="model-list"></div>
+        </section>
+        <section id="requests" aria-label="请求明细">
+          <div class="toolbar">
+            <div id="filters" class="tabs"></div>
+            <div class="pager">
+              <button id="first" class="icon" aria-label="首页"><i data-icon="first"></i></button>
+              <button id="prev" class="icon" aria-label="上一页"><i data-icon="left"></i></button>
+              <span id="page-info"></span>
+              <button id="next" class="icon" aria-label="下一页"><i data-icon="right"></i></button>
+            </div>
+          </div>
+          <div id="bulk" class="liquid-glass liquid-glass--simple" hidden>
+            <select id="bulk-scope" class="input" aria-label="操作范围">
+              <option value="selected" id="selected-count"></option>
+              <option value="filtered" id="bulk-filtered-option"></option>
+            </select>
+            <button id="bulk-retry" class="btn sm">重试</button>
+            <button id="bulk-patch" class="btn sm">修改配置</button>
+            <button id="bulk-skip" class="btn sm">跳过</button>
+          </div>
+          <div class="surface table-wrap" id="rows-pane">
+            <table class="requests">
+              <thead>
+                <tr>
+                  <th class="chk">
+                    <input id="select-page" type="checkbox" aria-label="选择本页可处理的请求" />
+                  </th>
+                  <th>请求 ID</th>
+                  <th>状态</th>
+                  <th>输入</th>
+                  <th><span class="narrow-head">输入 / </span>输出</th>
+                  <th class="num">Token / 费用</th>
+                  <th class="num">耗时</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="items"></tbody>
+            </table>
+            <p class="empty" id="items-empty" hidden>没有匹配的请求</p>
+          </div>
+        </section>
+      </div>
+      <section id="settings" hidden>
+        <div class="settings-head">
+          <div id="settings-tabs" class="segmented" role="group" aria-label="设置分类">
+            <button data-page="providers">平台与密钥</button>
+            <button data-page="models">模型与价格</button>
+            <button data-page="agents">Agent 接入</button>
+            <button data-page="run">运行与通知</button>
+            <button data-page="storage">存储</button>
+            <button data-page="general">通用</button>
+          </div>
+          <div class="row" id="settings-actions"></div>
+        </div>
+        <div id="settings-body"></div>
+      </section>
+    </main>
+    <dialog id="intervention" aria-labelledby="intervention-title"></dialog>
+    <dialog id="skill-preview" aria-label="预览 SKILL.md"></dialog>
+    <dialog id="provider-edit" aria-labelledby="provider-title">
       <header class="modal-head">
-        <div id="modal-title" class="modal-title"></div>
+        <h2 id="provider-title"></h2>
+        <button class="icon" data-close aria-label="关闭"><i data-icon="close"></i></button>
+      </header>
+      <div id="provider-fields"></div>
+    </dialog>
+
+    <dialog id="catalog" aria-labelledby="catalog-title">
+      <header class="modal-head">
+        <h2 id="catalog-title">模型与价格</h2>
+        <button class="icon" data-close aria-label="关闭"><i data-icon="close"></i></button>
+      </header>
+      <div class="catalog-content" id="catalog-content"></div>
+    </dialog>
+    <dialog id="economics" aria-labelledby="cost-title">
+      <header class="modal-head">
+        <h2 id="cost-title">用量与费用</h2>
+        <button class="icon" data-close aria-label="关闭"><i data-icon="close"></i></button>
+      </header>
+      <div id="cost-content"></div>
+    </dialog>
+    <dialog id="sheet">
+      <header class="modal-head">
+        <h2 id="sheet-title"></h2>
+        <button class="icon" data-close aria-label="关闭"><i data-icon="close"></i></button>
+      </header>
+      <div class="modal-body" id="sheet-body"></div>
+    </dialog>
+    <dialog id="finder" aria-label="查找任务"></dialog>
+    <dialog id="confirm" aria-labelledby="question">
+      <form method="dialog">
+        <h2 id="question"></h2>
+        <div id="context"></div>
+        <input id="answer" class="input" aria-label="远端 ID" hidden />
         <div class="row">
-          <button id="prev-item" class="btn ghost sm" type="button" title="上一条 (←)">← 上一条</button>
-          <button id="next-item" class="btn ghost sm" type="button" title="下一条 (→)">下一条 →</button>
-          <button id="close" class="btn ghost sm" type="button" aria-label="关闭">✕</button>
+          <button class="btn" value="cancel" autofocus>取消</button
+          ><button class="btn primary" id="accept" value="ok"></button>
         </div>
-      </header>
-      <div class="modal-body">
-        <div id="modal-outcome" class="outcome-stack"></div>
-
-        <section class="modal-section">
-          <h3>输入内容</h3>
-          <div id="messages-view" class="messages-view" hidden></div>
-          <div id="messages-override-bar" class="row" hidden>
-            <button id="toggle-prompt-override" class="btn sm" type="button">替换为纯 Prompt 覆盖重发</button>
-            <small class="muted">不替换时，保存配置重试将保留原始 messages 会话</small>
-          </div>
-          <div id="prompt-wrap">
-            <div class="field-head">
-              <span id="prompt-label">Prompt</span>
-              <button id="format-prompt" class="btn ghost sm" type="button" hidden>格式化 JSON</button>
-            </div>
-            <textarea id="prompt" rows="5"></textarea>
-          </div>
-        </section>
-
-        <section class="modal-section">
-          <div class="field-head">
-            <h3>模型与参数配置</h3>
-            <small class="muted">修改配置将重新预检该配置，重试可能再次计费</small>
-          </div>
-          <div id="item-quick-cfg" class="quick-cfg">
-            <label class="qfield">
-              <span>Model</span>
-              <input id="item-cfg-model" class="input sm" type="text" />
-            </label>
-            <label class="qfield">
-              <span>Thinking</span>
-              <select id="item-cfg-thinking" class="select sm">
-                <option value="__default__">默认（不指定）</option>
-                <option value="off">off</option>
-                <option value="minimal">minimal</option>
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high">high</option>
-                <option value="xhigh">xhigh</option>
-                <option value="max">max</option>
-                <option value="__custom__" disabled>自定义对象</option>
-              </select>
-            </label>
-            <label class="qfield qfield-wide">
-              <span>Max Output Tokens</span>
-              <div class="row">
-                <input id="item-cfg-max" class="input sm num-input" type="number" min="1" step="1" placeholder="默认" />
-                <div class="preset-row" data-target="item">
-                  <button type="button" class="chip" data-val="256">256</button>
-                  <button type="button" class="chip" data-val="512">512</button>
-                  <button type="button" class="chip" data-val="1024">1024</button>
-                  <button type="button" class="chip" data-val="2048">2048</button>
-                  <button type="button" class="chip" data-val="4096">4096</button>
-                </div>
-              </div>
-            </label>
-            <label class="qfield">
-              <span>Temperature</span>
-              <input id="item-cfg-temp" class="input sm num-input" type="number" min="0" step="0.1" placeholder="默认" />
-            </label>
-            <label class="qfield">
-              <span>执行方式</span>
-              <select id="item-cfg-mode" class="select sm">
-                <option value="online">实时</option>
-                <option value="batch">原生 Batch</option>
-              </select>
-            </label>
-          </div>
-          <label class="field">
-            <span>配置 JSON</span>
-            <textarea id="config" rows="8" spellcheck="false"></textarea>
-          </label>
-        </section>
-
-        <section class="modal-section">
-          <h3>尝试与操作时间线</h3>
-          <ol id="attempts" class="timeline"></ol>
-        </section>
-
-        <details class="raw-details">
-          <summary>原始数据（已解码内嵌 JSON）</summary>
-          <pre id="history"></pre>
-        </details>
-      </div>
-      <footer class="modal-foot">
-        <button id="skip" class="btn" type="button">跳过</button>
-        <button id="refuse" class="btn" type="button">标记拒答并算作成功</button>
-        <button id="retry" class="btn primary" type="button">保存并重试</button>
-      </footer>
+      </form>
     </dialog>
 
-    <!-- 批次 / 批量改配弹窗 -->
-    <dialog id="config-modal">
+    <dialog id="modal" aria-labelledby="modal-title">
       <header class="modal-head">
-        <h2 id="cfg-modal-title">修改配置</h2>
-        <button id="cfg-close" class="btn ghost sm" type="button" aria-label="关闭">✕</button>
+        <div class="request-heading">
+          <div class="modal-title">
+            <h2 id="modal-title" class="ellipsis" aria-live="polite"></h2>
+            <button id="copy-id" class="icon" title="复制请求 ID" aria-label="复制请求 ID">
+              <i data-icon="copy"></i>
+            </button>
+            <span id="request-state"></span>
+          </div>
+          <small id="request-model" class="ellipsis"></small>
+        </div>
+        <div class="row">
+          <div class="request-arrows">
+            <button id="prev-item" class="icon" title="上一条 (←)" aria-label="上一条">
+              <i data-icon="left"></i>
+            </button>
+            <button id="next-item" class="icon" title="下一条 (→)" aria-label="下一条">
+              <i data-icon="right"></i>
+            </button>
+          </div>
+          <button class="icon" data-close aria-label="关闭" autofocus><i data-icon="close"></i></button>
+        </div>
+      </header>
+      <div class="request-toolbar">
+        <div class="segmented" id="request-views" role="group" aria-label="请求详情">
+          <button aria-pressed="true" aria-controls="request-content">内容</button>
+          <button aria-pressed="false" aria-controls="item-settings">模型参数</button>
+          <button aria-pressed="false" aria-controls="timeline">请求记录</button>
+          <button aria-pressed="false" aria-controls="raw">原始数据</button>
+        </div>
+        <small id="request-metrics"></small>
+      </div>
+      <div class="modal-body">
+        <section id="request-content">
+          <div class="request-pane">
+            <header class="pane-tools">
+              <h3 id="prompt-label">输入</h3>
+              <button id="format-prompt" class="link" hidden>格式化 JSON</button>
+              <button id="toggle-prompt-override" class="link" hidden>替换为文本</button>
+              <button id="copy-prompt" class="icon" title="复制输入" aria-label="复制输入">
+                <i data-icon="copy"></i>
+              </button>
+            </header>
+            <div id="messages-view" class="pane-scroll" tabindex="0" aria-label="会话" hidden></div>
+            <textarea aria-labelledby="prompt-label" id="prompt" rows="7" spellcheck="false"></textarea>
+          </div>
+          <div class="request-pane" id="modal-outcome"></div>
+        </section>
+        <section id="item-settings" hidden><div id="item-editor"></div></section>
+        <section id="timeline" hidden><ol id="attempts" class="timeline"></ol></section>
+        <section id="raw" hidden>
+          <header class="pane-tools">
+            <h3>JSON</h3>
+            <button id="copy-raw" class="link"><i data-icon="copy"></i>复制</button>
+          </header>
+          <pre id="raw-request" tabindex="0"></pre>
+        </section>
+      </div>
+      <footer class="modal-foot">
+        <div id="request-usage">
+          <span id="request-tokens"></span>
+          <small id="request-cache"></small>
+        </div>
+        <div class="request-actions">
+          <button id="run-item" class="btn primary"><i data-icon="single"></i>单条运行</button>
+          <button id="skip" class="btn">跳过</button>
+          <button id="retry" class="btn primary"></button>
+        </div>
+      </footer>
+    </dialog>
+    <dialog id="config-modal" aria-labelledby="cfg-modal-title" aria-describedby="cfg-scope-banner">
+      <header class="modal-head">
+        <div class="request-heading">
+          <h2 id="cfg-modal-title"></h2>
+          <small id="cfg-scope-banner"></small>
+        </div>
+        <button class="icon" data-close aria-label="关闭" autofocus><i data-icon="close"></i></button>
       </header>
       <div class="modal-body">
-        <div id="cfg-scope-banner" class="scope-box"></div>
-        <div id="batch-quick-cfg" class="quick-cfg">
-          <label class="qfield">
-            <span>Model</span>
-            <input id="batch-cfg-model" class="input sm" type="text" />
-          </label>
-          <label class="qfield">
-            <span>Thinking</span>
-            <select id="batch-cfg-thinking" class="select sm">
-              <option value="__default__">默认（不指定）</option>
-              <option value="off">off</option>
-              <option value="minimal">minimal</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-              <option value="xhigh">xhigh</option>
-              <option value="max">max</option>
-              <option value="__custom__" disabled>自定义对象</option>
-            </select>
-          </label>
-          <label class="qfield qfield-wide">
-            <span>Max Output Tokens</span>
-            <div class="row">
-              <input id="batch-cfg-max" class="input sm num-input" type="number" min="1" step="1" placeholder="默认" />
-              <div class="preset-row" data-target="batch">
-                <button type="button" class="chip" data-val="256">256</button>
-                <button type="button" class="chip" data-val="512">512</button>
-                <button type="button" class="chip" data-val="1024">1024</button>
-                <button type="button" class="chip" data-val="2048">2048</button>
-                <button type="button" class="chip" data-val="4096">4096</button>
-                <button type="button" class="chip" data-val="8192">8192</button>
-              </div>
-            </div>
-          </label>
-          <label class="qfield">
-            <span>Temperature</span>
-            <input id="batch-cfg-temp" class="input sm num-input" type="number" min="0" step="0.1" placeholder="默认" />
-          </label>
-          <label class="qfield">
-            <span>执行方式</span>
-            <select id="batch-cfg-mode" class="select sm">
-              <option value="online">实时</option>
-              <option value="batch">原生 Batch</option>
-            </select>
-          </label>
-        </div>
-        <label class="field">
-          <span>配置 JSON</span>
-          <textarea id="cfg-json" rows="10" spellcheck="false"></textarea>
-        </label>
-        <label class="check-line">
-          <input id="cfg-retry" type="checkbox" checked />
-          <span>同时将范围中「挂起 / 等待重试」的条目重新排队重试（将触发预检并可能再次计费）</span>
+        <div id="batch-editor"></div>
+        <label class="retry-control">
+          <span id="cfg-retry-label"></span>
+          <input id="cfg-retry" type="checkbox" role="switch" checked />
         </label>
       </div>
       <footer class="modal-foot">
-        <button id="cfg-cancel" class="btn" type="button">取消</button>
-        <button id="cfg-submit" class="btn primary" type="button">应用配置</button>
+        <button data-close class="btn">取消</button>
+        <button id="cfg-submit" class="btn primary"></button>
       </footer>
     </dialog>
-
     <div id="toasts" class="toasts" aria-live="polite"></div>
     <script type="module" src="/app.js"></script>
   </body>

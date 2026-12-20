@@ -1,0 +1,240 @@
+#economics {
+  width: min(696px, 94vw);
+  height: min(716px, 90dvh);
+}
+#cost-content,
+.cost-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.cost-nav,
+.usage-head,
+.price-lookup,
+.usage-head > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.cost-nav,
+.usage-head,
+.price-lookup {
+  justify-content: space-between;
+}
+.cost-nav {
+  margin: 16px 22px 0;
+  flex: none;
+}
+.cost-nav select {
+  max-width: 48%;
+  flex: 1;
+}
+.cost-scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 22px 22px;
+}
+.cost-scroll > * {
+  flex: none;
+}
+.cost-scroll > .segmented {
+  align-self: flex-start;
+}
+.usage-head {
+  font-size: var(--type-body);
+}
+.usage-total,
+.calculation {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.usage-bar {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  background: var(--surface-2);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.usage-bar i {
+  border-radius: 2px;
+  min-width: 1px;
+}
+.usage-parts,
+.price-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  font-size: var(--type-label);
+}
+.usage-parts b {
+  font-size: var(--type-heading);
+  display: block;
+  margin: 3px 0 0 15px;
+}
+.usage-parts small,
+.calc-row span:first-child {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.model-head {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  overflow-wrap: anywhere;
+}
+.model-head .row {
+  flex: none;
+  gap: 14px;
+}
+.model-head .family {
+  width: 24px;
+  height: 24px;
+}
+.price-lookup {
+  padding: 11px 13px;
+  background: var(--accent-soft);
+  font-size: var(--type-caption);
+  line-height: 1.6;
+  border-radius: 12px;
+}
+.price-lookup:empty {
+  display: none;
+}
+.rate-origin {
+  color: var(--accent);
+  background: var(--inset-ink);
+  padding: 4px 9px;
+  border-radius: 12px;
+}
+.cost-panel input:read-only {
+  color: var(--muted);
+  background: var(--inset-ink);
+  box-shadow: none;
+}
+.price-lookup button {
+  flex: none;
+}
+.price-fields label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.price-fields .input {
+  width: 100%;
+  color: var(--text);
+}
+.cost-panel footer small {
+  flex: 1;
+  min-width: 130px;
+}
+.calc-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1.1fr 0.96fr 1fr 1.25fr;
+  gap: 8px;
+  text-align: right;
+  font-size: var(--type-label);
+  overflow-wrap: anywhere;
+}
+.calc-row span:first-child {
+  text-align: left;
+}
+.calc-head {
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.calculation strong {
+  font-size: 17px;
+}
+.cache-impact {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--type-caption);
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  color: var(--muted);
+}
+.cache-impact b {
+  font-size: var(--type-label);
+}
+.saving {
+  color: var(--ok);
+}
+.cost-jobs a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 0;
+  border-top: 1px solid var(--border);
+}
+.cost-jobs a:hover {
+  color: var(--accent);
+}
+.cost-jobs b {
+  display: block;
+}
+.cost-jobs a div {
+  flex: 1;
+  min-width: 0;
+}
+.cost-jobs small {
+  margin-top: 4px;
+}
+.cost-jobs a > span {
+  max-width: 36%;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 610px) {
+  .cost-scroll {
+    padding: 14px;
+    gap: 14px;
+  }
+  .cost-nav {
+    flex-wrap: wrap;
+    margin: 12px 14px 0;
+  }
+  .cost-nav select {
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+  .usage-parts,
+  .price-fields {
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .calc-row {
+    font-size: calc(0.71875rem + var(--text-step));
+    gap: 5px;
+    grid-template-columns: 1.1fr 0.85fr 1fr 1.3fr;
+  }
+  .calc-row span:first-child {
+    gap: 4px;
+  }
+  .model-head,
+  .price-lookup {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .model-head .row {
+    gap: 16px;
+  }
+  .price-lookup button {
+    align-self: flex-end;
+  }
+  .usage-head h3 {
+    font-size: var(--type-label);
+  }
+}

@@ -1,0 +1,158 @@
+.storage-policy,
+.storage-list {
+  container-type: inline-size;
+}
+.retention-controls,
+.retention-days {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+}
+.retention-controls .btn {
+  min-height: 32px;
+  min-width: 58px;
+}
+.retention-controls .btn:disabled {
+  color: var(--muted);
+  background: var(--surface-2);
+  border-color: transparent;
+  box-shadow: none;
+  opacity: 1;
+}
+.retention-days {
+  gap: 8px;
+  font-size: var(--type-label);
+  color: var(--muted);
+}
+.retention-days .input {
+  width: 78px;
+  padding-inline: 8px;
+  text-align: center;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.retention-days .input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+.storage-list .pref-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) max-content max-content;
+  gap: 6px 14px;
+}
+.storage-list .pref-row > .family,
+.storage-list .pref-row > svg {
+  width: 22px;
+  height: 22px;
+}
+.storage-list .pref-name a.storage-title {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+.storage-title .ellipsis + .ellipsis {
+  color: var(--muted);
+  font-size: var(--type-label);
+  font-weight: 450;
+  border-inline-start: 1px solid var(--border-strong);
+  padding-inline-start: 9px;
+  line-height: 1.1;
+}
+.storage-deadline,
+.storage-deadline > span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.storage-deadline {
+  margin-top: 3px;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+.storage-deadline > span:last-child {
+  color: var(--wait);
+}
+.storage-deadline svg {
+  width: 13px;
+  height: 13px;
+}
+.storage-list .storage-ops {
+  min-width: 184px;
+  gap: 8px;
+}
+.storage-ops .link {
+  min-height: 32px;
+  font-size: var(--type-caption);
+  padding-inline: 3px;
+}
+.storage-ops .icon {
+  width: 32px;
+  height: 32px;
+  color: var(--muted);
+}
+.storage-ops a.icon:hover {
+  color: var(--accent);
+}
+@container (max-width: 620px) {
+  .storage-list .pref-row {
+    grid-template-columns: 21px minmax(0, 1fr) max-content;
+    column-gap: 10px;
+  }
+  .storage-list .storage-ops {
+    grid-column: 2 / -1;
+    min-width: 0;
+  }
+  .storage-list .storage-size {
+    font-size: var(--type-caption);
+  }
+}
+@container (max-width: 500px) {
+  .storage-policy .pref-row:first-child {
+    flex-wrap: wrap;
+  }
+  .retention-controls {
+    flex: 1 0 100%;
+    gap: 10px;
+  }
+  .retention-controls .segmented {
+    flex: 1;
+  }
+  .retention-controls .segmented button {
+    flex: 1;
+    padding-inline: 7px;
+  }
+  .storage-list .pref-name a.storage-title {
+    flex-direction: column;
+    gap: 2px;
+  }
+  .storage-title .ellipsis {
+    max-width: 100%;
+  }
+  .storage-title .ellipsis + .ellipsis {
+    font-size: var(--type-caption);
+    padding: 0;
+    border: 0;
+    line-height: 1.4;
+  }
+  .storage-list .pref-row > .family,
+  .storage-list .pref-row > svg {
+    align-self: start;
+    margin-top: 1px;
+    width: 19px;
+    height: 19px;
+  }
+  .storage-ops .link {
+    margin-right: auto;
+  }
+}
+@container (max-width: 290px) {
+  .storage-list .storage-ops {
+    grid-column: 1 / -1;
+    gap: 5px;
+  }
+  .retention-controls .segmented button {
+    padding-inline: 4px;
+  }
+}

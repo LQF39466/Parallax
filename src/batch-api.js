@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { batchEndpoint } from "./endpoints.js";
 import { credential, invoke } from "./providers.js";
+import { captureUsage } from "./usage.js";
 
 // Use the same SDK serialization, extraBody merging and result validation as online
 // requests. The codec has no real key and cannot send a generation request.
@@ -27,8 +28,11 @@ export async function encodeBatchBody(config, query, signal) {
 export async function decodeBatchResult(config, row, signal) {
   if (row.error || !row.body || row.status >= 400) {
     const error = row.error || row.body?.error || { message: "Batch 缺少结果" };
+    const usage = row.body?.usage ?? row.body?.usageMetadata ?? error.usage;
+    const capture = { requestId: row.requestId ?? null };
+    if (usage) captureUsage(capture, usage, config.provider);
     throw Object.assign(Error(error.message || JSON.stringify(error)), {
-      responseBody: JSON.stringify(error), statusCode: row.status || error.status_code || error.code,
+      responseBody: JSON.stringify(error), statusCode: row.status || error.status_code || error.code, capture,
     });
   }
   let consumed = false;
@@ -108,7 +112,7 @@ export class BatchAPI {
     }
     const res = await fetch(this.base + path, { method, headers, body, signal, redirect: "error" });
     if (!res.ok) {
-      const detail = await readText(res, 64_000);
+      const detail = (await readText(res, 64_000)).replaceAll(this.key, "[REDACTED]");
       throw Object.assign(Error("Batch HTTP " + res.status + " " + detail.slice(0, 800)), {
         statusCode: res.status, responseBody: detail,
       });

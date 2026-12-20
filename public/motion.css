@@ -1,0 +1,493 @@
+/* Limit backdrop sampling to navigation and floating control groups. */
+:root {
+  --spring: cubic-bezier(0.19, 1.24, 0.28, 1);
+  --lg-filter: none;
+  --lg-blur: 18px;
+  --lg-saturate: 155%;
+  --lg-edge-red: rgb(254 207 239 / 0.18);
+  --lg-edge-cyan: rgb(120 220 255 / 0.22);
+  --lg-border-opacity: light-dark(0.86, 0.1);
+  --lg-shadow: 0 1px 3px #2446850b, 0 5px 20px #102b5210, 0 0 0 0.5px #46648812;
+}
+.liquid-glass {
+  --lg-opacity: 0.24;
+}
+.liquid-glass:after {
+  opacity: 0.78;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .liquid-glass {
+    --lg-tint: 39 49 66;
+    --lg-opacity: 0.41;
+  }
+}
+:root[data-theme="dark"] .liquid-glass {
+  --lg-tint: 39 49 66;
+  --lg-opacity: 0.41;
+}
+.liquid-glass {
+  box-shadow:
+    var(--lg-shadow),
+    inset 0 1px 1px var(--rim);
+}
+#sidebar {
+  --lg-blur: 18px;
+  --lg-saturate: 165%;
+  --lg-opacity: 0.16;
+  background: linear-gradient(
+    130deg,
+    light-dark(#ffffff78, #37445e60),
+    light-dark(#ffffff28, #171b252c) 52%,
+    light-dark(#e4edff4d, #26385d61)
+  );
+  box-shadow:
+    inset 0 1px 2px var(--rim),
+    inset 0 -1px 1px #a0c3ee50,
+    0 14px 50px #27385612,
+    0 0 0 0.5px #58658b1a;
+}
+#job-tools {
+  padding: 4px;
+  gap: 3px;
+  border-radius: 40px;
+  overflow: visible;
+}
+#job-tools .btn:not(.primary) {
+  background: transparent;
+  box-shadow: none;
+  border: 1px solid transparent;
+}
+#job-tools .btn:not(.primary):hover,
+#job-tools .icon:hover {
+  background: var(--glass);
+  box-shadow: 0 2px 8px #1b346312;
+}
+#job-tools .btn {
+  padding-inline: 13px;
+}
+.btn.primary {
+  --button-fill: var(--action);
+  background: linear-gradient(172deg, color-mix(in srgb, var(--button-fill) 84%, white), var(--button-fill));
+  border: 1px solid #005bd217;
+  box-shadow:
+    inset 0 1px #ffffff4a,
+    inset 0 -1px 2px #0051c94d,
+    0 3px 9px #0066da2a;
+  color: white;
+}
+.btn.primary:hover {
+  filter: brightness(1.05);
+  box-shadow:
+    inset 0 1px #ffffff4a,
+    0 3px 14px #066fda40;
+}
+#bulk {
+  --lg-opacity: 0.7;
+  --lg-blur: 25px;
+}
+.segmented {
+  background: color-mix(in srgb, var(--border) 63%, transparent);
+  box-shadow:
+    inset 0 1px 3px #2133680c,
+    inset 0 0 0 0.5px #19365409;
+}
+.segmented button,
+.tab {
+  isolation: isolate;
+  position: relative;
+}
+.segmented button:hover,
+.tab:hover {
+  color: var(--accent);
+}
+.segmented button[aria-pressed="true"],
+.tab[aria-pressed="true"] {
+  background: none;
+  box-shadow: none;
+}
+.segmented button[aria-pressed="true"]:before,
+.tab[aria-pressed="true"]:before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  z-index: -1;
+  background: linear-gradient(155deg, var(--rim), transparent), var(--surface);
+  box-shadow:
+    0 1px 4px #1426531c,
+    0 2px 9px #19305309,
+    inset 0 1px 2px var(--rim);
+  transform-origin: left center;
+}
+.tab[aria-pressed="true"]:before {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 0.5px #377ffc18;
+}
+.glide[aria-pressed="true"]:before {
+  animation: glide 0.4s var(--spring);
+}
+@keyframes glide {
+  from {
+    transform: translateX(var(--origin-x)) scale(var(--ratio), 0.87);
+  }
+  to {
+    transform: none;
+  }
+}
+.search,
+.input,
+textarea,
+select {
+  transition:
+    background-color 0.2s,
+    border-color 0.2s,
+    box-shadow 0.2s;
+}
+.search,
+.input,
+textarea {
+  border-radius: 12px;
+  background-color: color-mix(in srgb, var(--surface) 70%, var(--surface-2));
+  border: 1px solid var(--border);
+  box-shadow:
+    inset 0 1px 3px #1f305905,
+    0 1px var(--rim);
+}
+.search {
+  border-radius: 24px;
+  background-color: color-mix(in srgb, var(--surface) 82%, transparent);
+}
+.input:hover,
+.search:hover,
+textarea:hover {
+  border-color: var(--border-strong);
+}
+.input:focus-visible,
+textarea:focus-visible,
+.search:focus-within {
+  background: var(--surface);
+  border-color: var(--run);
+  outline: 0;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--run) 16%, transparent);
+}
+select.input {
+  appearance: none;
+  padding-right: 30px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-size: 5px 5px;
+  background-position:
+    calc(100% - 16px) 51%,
+    calc(100% - 11px) 51%;
+  background-repeat: no-repeat;
+}
+.btn,
+.icon,
+.nav,
+.legend-list button,
+.donut,
+.job {
+  transition:
+    background-color 0.17s,
+    color 0.17s,
+    box-shadow 0.23s,
+    transform 0.23s var(--spring);
+}
+.btn:active,
+.icon:active,
+.nav:active,
+.legend-list button:active,
+.donut:active {
+  transform: scale(0.958);
+  transition-duration: 0.09s;
+}
+.icon:active {
+  transform: scale(0.88);
+}
+.job:active {
+  transform: scale(0.992);
+}
+.job > svg,
+.legend-list svg {
+  transition: transform 0.27s var(--spring);
+}
+.job:hover > svg,
+.legend-list button:hover svg {
+  transform: translateX(3px);
+  color: var(--accent);
+}
+.nav[aria-current="page"] {
+  box-shadow:
+    inset 0 1px 1px var(--rim),
+    0 1px 5px #21446a0d;
+}
+@keyframes lift {
+  from {
+    opacity: 0;
+    transform: translate(var(--slide, 0), var(--lift, 6px));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+#detail {
+  --slide: 14px;
+  --lift: 0px;
+}
+body[data-direction="across"] #detail {
+  --slide: 0px;
+  --lift: 4px;
+}
+body[data-direction="back"] #overview {
+  --slide: -14px;
+  --lift: 0px;
+}
+#requests {
+  --slide: -9px;
+}
+#models {
+  --slide: 9px;
+}
+dialog {
+  --start-x: 0px;
+  --start-y: 0px;
+  transform-origin: calc(50% + var(--start-x)) calc(50% + var(--start-y));
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    scale: 0.89;
+  }
+  to {
+    opacity: 1;
+    translate: 0;
+    scale: 1;
+  }
+}
+#detail,
+#overview,
+#requests,
+#models,
+#sample:not(:empty),
+.transition-in {
+  animation: lift 0.31s ease-out;
+}
+dialog[open] {
+  animation: arrive 0.34s var(--spring);
+}
+@supports (transition-behavior: allow-discrete) {
+  dialog,
+  dialog::backdrop {
+    opacity: 0;
+    transition:
+      opacity 0.16s,
+      scale 0.22s cubic-bezier(0.4, 0, 0.7, 0.44),
+      display 0.22s allow-discrete,
+      overlay 0.22s allow-discrete;
+  }
+  dialog {
+    scale: 0.9;
+  }
+  dialog[open] {
+    scale: 1;
+    translate: none;
+    animation: none;
+    transition-duration: 0.16s, 0.36s, 0.36s, 0.36s;
+    transition-timing-function: ease-out, var(--spring), linear, linear;
+  }
+  dialog[open],
+  dialog[open]::backdrop {
+    opacity: 1;
+  }
+  @starting-style {
+    dialog[open] {
+      opacity: 0;
+      scale: 0.86;
+    }
+    dialog[open]::backdrop {
+      opacity: 0;
+    }
+  }
+}
+@media (max-width: 950px) {
+  #sidebar {
+    transition:
+      transform 0.36s var(--spring),
+      visibility 0s 0.36s;
+  }
+  .expanded #sidebar {
+    transition-delay: 0s;
+  }
+}
+@media (max-width: 720px) {
+  #job-tools {
+    width: auto;
+    max-width: 100%;
+    flex-shrink: 1;
+  }
+  #job-tools .btn {
+    padding-inline: 10px;
+  }
+}
+@media (max-width: 410px) {
+  #job-tools .btn svg {
+    display: none;
+  }
+  #job-tools .btn {
+    padding-inline: 9px;
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .liquid-glass,
+  #sidebar,
+  .glass,
+  .search {
+    background: var(--surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .liquid-glass:before,
+  .liquid-glass:after {
+    display: none;
+  }
+  dialog::backdrop {
+    backdrop-filter: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn:active,
+  .nav:active,
+  .icon:active,
+  .job:active,
+  .donut:active,
+  .legend-list button:active {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
+  /* Static color layering keeps table updates out of a full-page blur. */
+  .surface,
+  .stats {
+    background: var(--panel-ink);
+    border-color: var(--panel-edge);
+    box-shadow: var(--panel-shadow);
+  }
+  .channel-list .channel {
+    background: none;
+  }
+  #job-tools,
+  .glass {
+    background: linear-gradient(135deg, light-dark(#ffffff70, #ffffff1a), light-dark(#fefeff30, #00398008));
+  }
+  #sidebar .nav[aria-current="page"] {
+    background: linear-gradient(145deg, light-dark(#ffffffc7, #b7cfff27), light-dark(#ffffff62, #badeff12));
+    box-shadow:
+      inset 0 1px 1px var(--rim),
+      inset 1px 0 var(--rim),
+      0 2px 6px #30498d10;
+  }
+  .segmented {
+    background: light-dark(#8598c71c, #bacaeb1a);
+  }
+  dialog {
+    background: var(--panel-ink), color-mix(in srgb, var(--surface) 62%, transparent);
+    backdrop-filter: saturate(155%) blur(24px);
+    box-shadow:
+      inset 0 1px 1px var(--rim),
+      inset 0 -1px 2px #a7bdec36,
+      var(--shadow-lg);
+  }
+  dialog::backdrop {
+    background: light-dark(#24355325, #00051459);
+    backdrop-filter: blur(6px);
+  }
+  #job-tools:after,
+  #sidebar:after {
+    opacity: 0.85;
+  }
+  @media (max-width: 950px) {
+    #sidebar {
+      --lg-opacity: 0.64;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog,
+  dialog::backdrop {
+    transition: none !important;
+  }
+}
+
+/* Shared lighting for filled tracks, including status colours supplied by
+   the element. A hatched fill denotes a forecast. */
+#finder .finder-progress > i i,
+.rail-track i,
+.stack span,
+.usage-bar i,
+.disk-track i,
+.auth-share i,
+.auth-meter i:first-child,
+.spend-bar i,
+.bill-meter i:not(.bill-2),
+.meter i,
+.channel-meter i,
+.leader-track i {
+  background-image: linear-gradient(103deg, #ffffff05 4%, #ffffff36);
+  box-shadow:
+    inset 0 1px #ffffff21,
+    inset 0 -1px #1529600a;
+}
+.rail-track,
+.auth-share,
+.auth-cap .auth-meter,
+.leader-track,
+.spend-bar,
+.usage-bar,
+.channel-meter,
+.stack {
+  background-color: var(--track);
+}
+.leader-track i,
+.channel-meter i {
+  background-image: linear-gradient(103deg, var(--run), var(--data-soft));
+}
+.auth-meter i + i,
+.spend-bar span {
+  opacity: 1;
+  background: var(--forecast-ink);
+}
+.auth-cap.over i + i {
+  background: repeating-linear-gradient(125deg, currentColor 0 3px, transparent 3px 6px);
+}
+.bill-meter .bill-0,
+.bill-meter .bill-1 {
+  background-color: var(--ink);
+}
+.auth-stats,
+.shared-form .ledger,
+.formula {
+  background: var(--inset-ink);
+}
+.btn.danger {
+  background: linear-gradient(172deg, color-mix(in srgb, var(--danger) 87%, white), var(--danger));
+}
+.btn:not(.primary, .danger),
+.search,
+.model-preview,
+.auth-item,
+.auth-change,
+.todo > i,
+.badge,
+.tag {
+  background-image: linear-gradient(143deg, light-dark(#ffffff4d, #ffffff0c), transparent 72%);
+}
+@media (prefers-contrast: more) {
+  .surface,
+  .stats {
+    background: var(--surface);
+    border-color: var(--border-strong);
+  }
+}

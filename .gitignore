@@ -1,11 +1,58 @@
-node_modules/
+# Local settings and credentials
 .env
 .env.*
-!.env.example
+!/.env.example
+.envrc
+.npmrc
+/.parallax/
+
+# Databases, SQLite sidecars and process locks
 /data/*
 !/data/.gitkeep
-/LLM-Req.zip
+*.sqlite
+*.sqlite3
+*.db
+*-wal
+*-shm
+*-journal
+*.lock/
+*.lock.reclaim/
+
+# Local datasets and exports
+*.jsonl
+*.ndjson
+!/examples/job.jsonl
+/exports/
+/outputs/
+/results/
+
+# Personal notes and agent configuration
+/private/
+/AGENT.md
+/AGENTS.md
+/DESIGN.md
+design-*.md
+/.agents/
+/.claude/
+/.codex/
+/.gemini/
+
+# Dependencies, local checks and builds
+node_modules/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.cache/
 *.log
 __pycache__/
 *.py[cod]
+*.egg-info/
+/test/
+/tests/
+/coverage/
+/build/
+/dist/
+/*.zip
+/parallax-local-*.tgz
 .DS_Store
