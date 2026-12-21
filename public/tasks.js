@@ -1,6 +1,7 @@
 import { confirmTask, reviewBudgetRisk, riskCaption } from "./authorize.js";
 import { $, h, icon, fmtN, button, api, post, money, sum, toast, fail } from "./ui.js";
 import { family, providerName } from "./families.js";
+import { showTaskMenu } from "./task-menu.js";
 import { amount } from "./billing.js";
 import { editTaskBudget } from "./shared-budget.js";
 export { editTaskBudget, taskBill } from "./shared-budget.js";
@@ -123,7 +124,7 @@ export function showTask(id, jobs) {
   const url = "/api/tasks/" + encodeURIComponent(id);
   const tools = $("task-tools");
   const warning = jobs.find((j) => j.budgetRisk);
-  tools.hidden = !active && !warning;
+  tools.hidden = !jobs.length;
   if (!tools.childElementCount)
     tools.append(
       button(
@@ -136,12 +137,15 @@ export function showTask(id, jobs) {
         "pause",
       ),
       button("核对预算", () => reviewBudgetRisk(tools.dataset.risk), "btn glass risk-action", "cost"),
+      h("button", { class: "icon glass", "aria-label": "更多操作", "aria-haspopup": "dialog" }, icon("more")),
     );
-  tools.firstElementChild.hidden = !active;
-  tools.lastElementChild.hidden = active || !warning;
+  const [pause, risk, more] = tools.children;
+  pause.hidden = !active;
+  risk.hidden = active || !warning;
+  more.onclick = () => showTaskMenu({ id, name: title, children: jobs }, more);
   if (warning) {
     tools.dataset.risk = warning.id;
-    tools.lastElementChild.title = warning.name + " · " + riskCaption(warning.budgetRisk);
+    risk.title = warning.name + " · " + riskCaption(warning.budgetRisk);
   }
   const review = $("task-review");
   let budget = jobs[0]?.taskBudget;

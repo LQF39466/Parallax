@@ -5,6 +5,52 @@
 #task-tools {
   flex-shrink: 0;
 }
+#task-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px;
+  width: 210px;
+  border-radius: 17px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  transition-duration: 0.12s;
+}
+#task-menu::backdrop {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+#task-menu > small {
+  padding: 5px 10px 7px;
+  flex: none;
+}
+#task-menu .option {
+  font-size: var(--type-label);
+  padding: 9px 10px;
+  border-radius: 11px;
+  gap: 10px;
+  outline-offset: -3px;
+  flex: none;
+}
+#task-menu .option:hover,
+#task-menu .option:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+#task-menu .option:disabled {
+  color: var(--muted);
+  opacity: 0.8;
+}
+.completion .auth-path b,
+.completion .auth-stats strong {
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  #task-menu .option {
+    min-height: 44px;
+  }
+}
 #task-review {
   margin: 24px 0;
 }
@@ -37,7 +83,7 @@
   flex-direction: column;
   gap: 6px;
   cursor: pointer;
-  background: var(--surface-2);
+  background: color-mix(in srgb, var(--surface) 42%, transparent);
   border: 1px solid var(--border);
   border-radius: 16px;
   transition:
@@ -56,7 +102,7 @@
   height: 17px;
 }
 .model-preview:has(:checked) {
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent-soft) 66%, transparent);
   border-color: color-mix(in srgb, var(--accent) 25%, transparent);
 }
 .model-preview:hover {
@@ -127,7 +173,7 @@
 .config-chip,
 #meta .switch-config {
   border: 1px solid var(--rim);
-  background: var(--surface);
+  background: var(--glass);
   box-shadow:
     inset 0 0.5px 1px var(--rim),
     0 1px 4px #25406c08;

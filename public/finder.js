@@ -1,6 +1,7 @@
-import { $, h, icon, button, api, post, path, fmtN, fmtTime, ago, sum, sheet, toast, fail } from "./ui.js";
+import { $, h, icon, button, api, path, fmtN, fmtTime, ago, sum, sheet, fail } from "./ui.js";
 import { family, providerName } from "./families.js";
 import { grouped, taskLink } from "./tasks.js";
+import { bindTaskMenu, canPause, pauseEntry } from "./task-menu.js";
 import { arrange } from "./motion.js";
 import { noticeKind } from "./notifications.js";
 
@@ -34,12 +35,6 @@ export function taskStatus(j) {
   if (j.state !== "paused" || ["pending", "running"].includes(j.single?.state)) return "running";
   return "paused";
 }
-
-const canPause = (j) =>
-  j.state === "running" ||
-  j.state === "preflight" ||
-  j.single?.state === "pending" ||
-  (j.single?.state === "running" && j.single.autoContinue);
 
 function index(jobs) {
   return grouped(jobs, true).map((entry) => {
@@ -149,13 +144,6 @@ function chooseExport(record) {
   );
 }
 
-async function pause(record) {
-  const { id, entry } = record;
-  const route = entry.children ? "/api/tasks/" + encodeURIComponent(id) : path(id);
-  await post(route + "/pause");
-  toast("已暂停新请求，在途请求仍会返回");
-}
-
 function row(record, old) {
   const { entry: j, members, status } = record;
   const count = j.counts;
@@ -210,6 +198,7 @@ function row(record, old) {
       ? "download"
       : "right";
   node.record = record;
+  bindTaskMenu(node, j);
   if (slot.dataset.symbol !== symbol) {
     slot.dataset.symbol = symbol;
     if (symbol === "right") {
@@ -220,7 +209,7 @@ function row(record, old) {
         btn.disabled = true;
         try {
           if (symbol === "download") await chooseExport(node.record);
-          else await pause(node.record);
+          else await pauseEntry(node.record.entry);
         } catch (e) {
           fail(e);
         } finally {

@@ -178,7 +178,8 @@ export class Scheduler {
   // sharing a channel paced at twice the polling interval can starve one another.
   #readyJobs() {
     const jobs = this.s.all(
-      `SELECT j.id,j.state,m.task,r.config approvedConfig,json_extract(r.body,'$.itemId') approvedItem
+      `SELECT j.id,j.state,m.task,r.config approvedConfig,json_extract(r.body,'$.itemId') approvedItem,
+       EXISTS(SELECT 1 FROM online_retries o WHERE o.job=j.id) retryOnly
        FROM jobs j LEFT JOIN task_jobs m ON j.id=m.job
        LEFT JOIN budget_risks r ON r.job=j.id AND r.approved=1
        WHERE j.state IN ('preflight','running') ORDER BY j.created,j.rowid`,
@@ -215,7 +216,12 @@ export class Scheduler {
     for (const job of jobs) {
       if (this.active.size >= this.globalMax) break;
       if (pauseForBudget(this.s, job.id)) continue;
-      const configs = this.s.all(
+      const configs = job.retryOnly ? this.s.all(
+        `SELECT c.* FROM online_retries o JOIN configs c ON c.id=o.config
+         WHERE o.job=? AND EXISTS(
+           SELECT 1 FROM items WHERE config=c.id AND state IN ('queued','waiting','running')
+         ) ORDER BY c.rowid`, job.id,
+      ) : this.s.all(
         job.state === "preflight"
           ? "SELECT * FROM configs WHERE job=? AND checked=0 ORDER BY rowid LIMIT 1"
           : `SELECT * FROM configs c WHERE job=? AND (checked=0 OR EXISTS(
@@ -223,6 +229,12 @@ export class Scheduler {
             )) ORDER BY rowid`,
         job.id, ...(job.state === "preflight" ? [] : [this.clock()]),
       );
+      if (job.retryOnly && !configs.length) {
+        // Never fall through to the rest of a previously paused queue.
+        this.s.run(`UPDATE jobs SET state='paused' WHERE id=? AND state='running'
+          AND EXISTS(SELECT 1 FROM items WHERE job=? AND state IN ('queued','waiting','running'))`,
+          job.id, job.id);
+      }
       if (job.state === "preflight") {
         if (!configs.length) {
           online = true;
@@ -476,6 +488,8 @@ export class Scheduler {
       if (!result.changes) throw Error("仍有未完成的请求");
     } else if (action === "resume" || action === "continue") {
       if (job.state === "importing") throw Error("正在导入");
+      if (this.s.get("SELECT 1 FROM online_retries WHERE job=?", id))
+        throw Error("正在实时重试，请先暂停或等待重试结束");
       // A manual pause can outlive all of the final in-flight results.
       // Allow closing such a job without increasing its spending limit.
       if (this.s.get("SELECT 1 FROM items WHERE job=? AND state IN ('queued','waiting','held') LIMIT 1", id))
@@ -546,6 +560,8 @@ export class Scheduler {
   // A confirmation only authorizes the reviewed scope. Check the current
   // selection before reloading credentials or mutating any requests.
   checkScope(job, count, { expectedCount, expectedJobState, expectedActionId }) {
+    if (this.s.get("SELECT 1 FROM online_retries WHERE job=?", job.id))
+      throw Error("正在实时重试，请先暂停或等待重试结束");
     if ((expectedCount !== undefined && count !== expectedCount) ||
         (expectedJobState !== undefined && job.state !== expectedJobState) ||
         (expectedActionId !== undefined && expectedActionId !==

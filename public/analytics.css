@@ -307,7 +307,7 @@
   width: 12px;
 }
 .legend-list button:hover {
-  background: var(--surface-2);
+  background: var(--glass);
   color: var(--accent);
 }
 .channel-list {
@@ -467,9 +467,6 @@
 #analytics > section {
   min-height: 238px;
 }
-#trend:empty {
-  background: linear-gradient(145deg, var(--surface), var(--surface-2));
-}
 #analytics .legend-list {
   max-height: 171px;
   overflow: auto;
@@ -485,8 +482,6 @@
 .sample-slot {
   height: 170px;
   margin-top: 16px;
-  border-radius: 20px;
-  background: var(--surface);
 }
 #requests .requests tbody td {
   height: 66px;

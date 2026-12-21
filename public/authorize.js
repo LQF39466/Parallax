@@ -226,7 +226,70 @@ export function confirmJob(job, { release, cooldown }) {
   });
 }
 
-export function confirmChange({ title, job, config, scope, note, action }) {
+function retryRates({ batch, online }) {
+  if (!batch && !online) return null;
+  const cell = (rate, field) => h("td", {}, rate?.[field] == null ? "—" : cost(rate, rate[field]));
+  const fields = [["input", "输入"], ["output", "输出"], ["cacheRead", "缓存命中"], ["cacheWrite", "缓存写入"]];
+  return h(
+    "table",
+    { class: "retry-rates" },
+    h("thead", {}, h("tr", {}, ["每百万 Token", "Batch", "实时 API"].map((label) => h("th", {}, label)))),
+    h("tbody", {}, fields
+      .filter(([key]) => batch?.[key] != null || online?.[key] != null)
+      .map(([key, label]) => h("tr", {}, h("th", { scope: "row" }, label), cell(batch, key), cell(online, key)))),
+  );
+}
+
+function retryWarning({ batch, online }) {
+  if (!online) return "实时单价未知，可能高于 Batch。重试另计费。";
+  if (!batch) return "Batch 单价未知。本次按实时单价另行计费。";
+  if (batch.currency === online.currency && batch.input > 0 && batch.output > 0) {
+    const ratio = online.input / batch.input;
+    if (ratio > 1 && ratio === online.output / batch.output && Number.isFinite(ratio)) {
+      const multiple = ratio.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+      if (multiple !== "1") return "输入和输出单价约为 Batch 的 " + multiple + " 倍。重试另计费。";
+    }
+  }
+  return "本次按实时单价另行计费，原 Batch 费用保留。";
+}
+
+export async function retryOnline(job, scope, count, { active, onApplied, patch, mixed, sample } = {}) {
+  const url = path(job.id) + "/retry-online";
+  const body = {
+    ...scope, ...patch, expectedJobState: job.state, expectedActionId: job.actionId, expectedCount: count,
+  };
+  const plan = await post(url, body);
+  if (active && !active()) return;
+  const changes = [
+    patch?.prompt !== undefined && "输入已修改",
+    patch?.config && "配置已修改",
+    patch?.maxOutputTokens && "输出上限 " + fmtN(patch.maxOutputTokens) + " Token",
+  ].filter(Boolean);
+  const context = h(
+    "div",
+    { class: "authorization" },
+    h("div", { class: "auth-path" }, h("b", {}, taskName(job)), tag(fmtN(count) + " 条 Batch 异常")),
+    modelLine({ ...plan, mode: sample || changes.join(" · ") }),
+    sample && changes.length > 0 && h("small", {}, changes.join(" · ")),
+    retryRates(plan),
+    h("div", { class: "auth-notes" },
+      notice(retryWarning(plan), "attention"),
+      plan.limited && !plan.online && notice("先发送一条，费用无法核算时暂停。"),
+      !!plan.uncertain && notice(fmtN(plan.uncertain) + " 条远端结果未核实，可能重复计费。", "attention"),
+      mixed && notice("其余异常请求保持原状。", "review"),
+      plan.paused && notice("其他排队请求保持暂停。", "pause"),
+    ),
+  );
+  if (!(await confirmAction("实时 API 重试", context, "确认重试", { symbol: "cost" }))) return;
+  if (active && !active()) return;
+  const result = await post(url, { ...body, confirmation: plan.confirmation });
+  onApplied?.();
+  toast(fmtN(result.count) + " 条请求已加入实时队列");
+  refresh();
+}
+
+export function confirmChange({ title, job, config, scope, note, action, fromBatch }) {
+  const switching = fromBatch && config?.execution !== "batch";
   return confirmAction(
     title,
     h(
@@ -234,6 +297,7 @@ export function confirmChange({ title, job, config, scope, note, action }) {
       { class: "authorization" },
       h("div", { class: "auth-path" }, h("b", {}, taskName(job))),
       h("div", { class: "auth-change" }, config && modelLine(config), h("div", {}, scope)),
+      switching && notice("将改用实时 API，单价可能高于 Batch。"),
       notice(note, "attention"),
     ),
     action,

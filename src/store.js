@@ -92,6 +92,20 @@ export class Store {
       CREATE TABLE IF NOT EXISTS configs(id TEXT PRIMARY KEY, job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, batch TEXT NOT NULL, fingerprint TEXT NOT NULL, body TEXT NOT NULL, checked INTEGER NOT NULL DEFAULT 0, UNIQUE(job,batch));
       CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, config TEXT NOT NULL REFERENCES configs(id), query_id TEXT NOT NULL, input TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0, interruptions INTEGER NOT NULL DEFAULT 0, free_failures INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL DEFAULT 0, error TEXT, result TEXT, UNIQUE(job,query_id));
       CREATE TABLE IF NOT EXISTS single_runs(job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, item INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, state TEXT NOT NULL);
+      -- A retry on a stopped Job authorizes only its new online configs. Keep
+      -- the allowlist across restarts, even if a config is later split or removed.
+      CREATE TABLE IF NOT EXISTS online_retries(
+        job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, config TEXT NOT NULL,
+        PRIMARY KEY(job,config)
+      ) WITHOUT ROWID;
+      CREATE TRIGGER IF NOT EXISTS end_online_retry AFTER UPDATE OF state ON jobs
+        WHEN OLD.state='running' AND NEW.state!='running'
+          AND EXISTS(SELECT 1 FROM online_retries WHERE job=NEW.id)
+        BEGIN
+          -- A failed probe cannot hand the paused queue to ordinary preflight recovery.
+          UPDATE jobs SET state='paused' WHERE id=NEW.id AND NEW.state='preflight_blocked';
+          DELETE FROM online_retries WHERE job=NEW.id;
+        END;
       CREATE INDEX IF NOT EXISTS pending_singles ON single_runs(job,item) WHERE state='pending';
       CREATE INDEX IF NOT EXISTS items_job_id ON items(job,id);
       CREATE INDEX IF NOT EXISTS items_job_state_id ON items(job,state,id,config);
@@ -272,6 +286,8 @@ export class Store {
       if (!current || current.state === "importing") throw Error("Job 不存在或尚未导入完成");
       const c = this.get("SELECT id FROM configs WHERE job=? AND batch=?", job, batch);
       if (!c) throw Error("找不到配置批次");
+      if (this.get("SELECT 1 FROM online_retries WHERE job=? AND config=?", job, c.id))
+        throw Error("该配置正在实时重试，请等待重试结束后再追加");
       const n = this.get("SELECT count(*) n FROM items WHERE job=?", job).n;
       const first = !this.get("SELECT 1 FROM items WHERE config=? LIMIT 1", c.id);
       let added = 0;
@@ -421,10 +437,14 @@ export class Store {
     }
     // A completed job can only be reopened by an audited operator action
     // or append. Writes in a different job need not rescan its full history.
-    const action = this.get("SELECT id,time FROM actions WHERE job=? ORDER BY time DESC,id DESC LIMIT 1", id);
+    const action = this.get("SELECT id,time,action FROM actions WHERE job=? ORDER BY time DESC,id DESC LIMIT 1", id);
     if (job.state === "completed" && cached?.completed && cached.action === action?.id)
       return cached;
     const counts = {}, totals = {}, metrics = emptyMetrics();
+    // Keep the cause with the cached and archived snapshot. A later append
+    // or retry supersedes the manual close and can finish normally again.
+    if (job.state === "completed" && ["mark_complete", "complete"].includes(action?.action))
+      metrics.manualCompletion = true;
     const timing = { durationMs: 0, durationSamples: 0 };
     const configs = this.all(`SELECT id,json_extract(body,'$.provider') provider,
       json_extract(body,'$.model') model,coalesce(json_extract(body,'$.execution'),'online') execution

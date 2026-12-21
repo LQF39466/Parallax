@@ -644,6 +644,11 @@ export function overviewBudgets(s) {
       });
   }
   const shared = new Map(s.all(sharedRows).map((r) => [r.task, sharedSummary(r)]));
+  const retries = new Map();
+  for (const { job, config } of s.all("SELECT job,config FROM online_retries")) {
+    if (!retries.has(job)) retries.set(job, new Set());
+    retries.get(job).add(config);
+  }
   return (job, meta, single) => {
     const b = ledgers.get(job.id);
     const taskBudget = shared.get(job.taskId) ?? null;
@@ -652,20 +657,26 @@ export function overviewBudgets(s) {
     const full = ["running", "preflight"].includes(job.state) || single?.autoContinue;
     const totals = calculate(b, batches, meta.observations, false);
     const pending = single?.state === "pending" ? 1 : 0;
-    const authorizedCount = b?.approved
-      ? risk.count
-      : full
-        ? (meta.counts.running || 0) + (meta.counts.queued || 0) + (meta.counts.waiting || 0)
-        : (meta.counts.running || 0) + pending;
-    const authorizedProjected = b?.approved
-      ? risk.next == null
-        ? null
-        : totals.spent + risk.next
-      : full
-        ? totals.projected
-        : pending
-          ? null
-          : totals.inFlightProjected;
+    const retry = retries.get(job.id);
+    let authorizedCount = meta.counts.running || 0;
+    let authorizedProjected;
+    if (b?.approved) {
+      authorizedCount = risk.count;
+      authorizedProjected = risk.next == null ? null : totals.spent + risk.next;
+    } else if (retry) {
+      const authorized = batches.map(({ config, counts }) => {
+        if (!retry.has(config.id)) return { config, counts: { running: counts.running } };
+        authorizedCount += (counts.queued || 0) + (counts.waiting || 0);
+        return { config, counts };
+      });
+      authorizedProjected = calculate(b, authorized, meta.observations, false).projected;
+    } else if (full) {
+      authorizedCount += (meta.counts.queued || 0) + (meta.counts.waiting || 0);
+      authorizedProjected = totals.projected;
+    } else {
+      authorizedCount += pending;
+      authorizedProjected = pending ? null : totals.inFlightProjected;
+    }
     const budgetConfigured = b?.ceiling != null || !!b?.priced;
     const otherModel = (c) => c.provider !== meta.providers[0] || c.model !== meta.models[0];
     const mixedUsage =

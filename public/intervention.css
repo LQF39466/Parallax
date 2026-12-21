@@ -175,6 +175,32 @@
 #intervention .modal-foot .btn:first-child {
   margin-right: auto;
 }
+.retry-rates {
+  table-layout: fixed;
+  border-radius: 14px;
+  overflow: hidden;
+  background: linear-gradient(115deg, var(--accent-soft), transparent 74%), var(--surface-2);
+  box-shadow: inset 0 1px 0 var(--rim);
+  font-variant-numeric: tabular-nums;
+}
+.retry-rates :is(td, th) {
+  position: static;
+  background: none;
+  padding: 8px clamp(7px, 2vw, 14px);
+}
+.retry-rates tr > :not(:first-child) {
+  text-align: right;
+}
+.retry-rates tr > :last-child {
+  color: var(--accent);
+  font-weight: 600;
+}
+.retry-rates tbody tr:last-child th {
+  border-bottom: 0;
+}
+#intervention .modal-foot:has(.btn:nth-child(4)) .btn {
+  padding-inline: clamp(9px, 2.4vw, 13px);
+}
 #intervention > .toast {
   bottom: 76px;
   max-height: 40dvh;
@@ -197,6 +223,27 @@
   }
 }
 @media (max-width: 480px) {
+  #intervention .modal-foot:has(.btn:nth-child(4)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #intervention .modal-foot:has(.btn:nth-child(4)) .btn:first-child {
+    margin-right: 0;
+  }
+  #modal .request-actions:has(#retry-online:not([hidden])) .btn {
+    padding-inline: 8px;
+  }
+  #modal .request-actions:has(#retry-online:not([hidden])) svg {
+    display: none;
+  }
+  #requests #bulk:has(#bulk-online:not([hidden])) {
+    display: grid;
+    grid-template-columns: auto auto auto auto;
+  }
+  #bulk:has(#bulk-online:not([hidden])) #bulk-scope {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
   #requests #bulk {
     gap: 3px;
     padding-inline: 5px;

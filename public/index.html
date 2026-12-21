@@ -151,6 +151,7 @@
               <option value="filtered" id="bulk-filtered-option"></option>
             </select>
             <button id="bulk-retry" class="btn sm">重试</button>
+            <button id="bulk-online" class="btn sm" hidden>实时 API 重试</button>
             <button id="bulk-patch" class="btn sm">修改配置</button>
             <button id="bulk-skip" class="btn sm">跳过</button>
           </div>
@@ -223,6 +224,7 @@
       <div class="modal-body" id="sheet-body"></div>
     </dialog>
     <dialog id="finder" aria-label="查找任务"></dialog>
+    <dialog id="task-menu" aria-label="任务操作"></dialog>
     <dialog id="confirm" aria-labelledby="question">
       <form method="dialog">
         <h2 id="question"></h2>
@@ -302,6 +304,7 @@
         <div class="request-actions">
           <button id="run-item" class="btn primary"><i data-icon="single"></i>单条运行</button>
           <button id="skip" class="btn">跳过</button>
+          <button id="retry-online" class="btn" hidden>实时 API 重试</button>
           <button id="retry" class="btn primary"></button>
         </div>
       </footer>

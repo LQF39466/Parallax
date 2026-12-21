@@ -438,6 +438,17 @@ async function generalPage(page, options) {
         ),
       ),
       row(
+        icon("waves"),
+        "背景动效",
+        null,
+        selectSetting(
+          "背景动效",
+          { auto: "跟随系统", still: "关闭" },
+          document.documentElement.dataset.wallpaper ?? "auto",
+          options.setWallpaper,
+        ),
+      ),
+      row(
         icon("overview"),
         "任务范围",
         null,

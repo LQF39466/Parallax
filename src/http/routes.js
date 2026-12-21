@@ -4,8 +4,9 @@ import { listProviders, listModels, providerPrices } from "../catalog.js";
 import { normalizeUsage } from "../usage.js";
 import { setBudget, setTaskBudget } from "../budget.js";
 import { allowOnce } from "../budget-guard.js";
+import { retryOnline } from "../online-retry.js";
 import { createTrendReader } from "../trend.js";
-import { beginExport, markExportRead, storageActions } from "../storage.js";
+import { beginExport, markComplete, markExportRead, storageActions } from "../storage.js";
 import { monitorRoutes, stream } from "./monitor.js";
 import { pipeline } from "node:stream/promises";
 import { setImmediate as yieldLoop } from "node:timers/promises";
@@ -167,6 +168,13 @@ export function buildRoutes({ store, scheduler, instance }) {
     noFault("存储故障，无法开始运行");
     sendJSON(res, 200, releaseReviewed(store, params.id, choices));
   });
+  for (const scope of ["tasks", "jobs"])
+    add("POST", `/api/${scope}/:id/mark-complete`, async ({ req, res, params }) => {
+      const body = await readJSON(req);
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "确认参数无效");
+      noFault("存储故障，无法标记完成");
+      sendJSON(res, 200, markComplete(scheduler, scope, params.id, body));
+    });
   add("POST", "/api/tasks/:id/pause", ({ res, params }) => {
     const { jobs } = taskInfo(store, params.id);
     let count = 0;
@@ -263,6 +271,13 @@ export function buildRoutes({ store, scheduler, instance }) {
     noFault("存储故障：停止处置任务");
     const result = scheduler.bulkAction(params.id, await readJSON(req));
     sendJSON(res, 200, { ok: true, ...result });
+  });
+
+  add("POST", "/api/jobs/:id/retry-online", async ({ req, res, params }) => {
+    const body = await readJSON(req);
+    requireJob(params.id);
+    noFault("存储故障，无法重试");
+    sendJSON(res, 200, retryOnline(scheduler, params.id, body));
   });
 
   add("POST", "/api/jobs/:id/batch-ops", async ({ req, res, params }) => {

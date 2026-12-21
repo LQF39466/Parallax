@@ -41,6 +41,7 @@ assets(JS, "js", [
   "notifications",
   "storage",
   "tasks",
+  "task-menu",
   "intervention",
 ]);
 assets(CSS, "css", [

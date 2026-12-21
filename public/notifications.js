@@ -366,7 +366,9 @@ export function updateNotifications(jobs) {
   const groups = new Map();
   const risks = sharedRiskTasks(jobs);
   for (const job of jobs) {
-    const kind = noticeKind(job, risks);
+    // Manual completion gets one acknowledgement in the initiating tab.
+    // Still process the transition here so every tab retires old notices.
+    const kind = job.manualCompletion ? "" : noticeKind(job, risks);
     const key =
       kind === "review"
         ? kind + (job.single?.item || "")

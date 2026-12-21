@@ -36,6 +36,8 @@ const ERR_KINDS = {
 };
 const ACTION_LABELS = {
   retry: "手动重试",
+  retry_online: "实时 API 重试",
+  mark_complete: "标记为完成",
   skip: "手动跳过",
   bulk_patch_retry: "批量改配并重试",
   bulk_patch_config: "批量改配",
@@ -208,6 +210,7 @@ const paths = {
   attention: "M10.3 4a2 2 0 0 1 3.4 0l8 14a1.7 1.7 0 0 1-1.6 2.5H3.9A1.7 1.7 0 0 1 2.3 18zM12 9v4m0 3.5v.1",
   clock: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
   theme: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 3v18",
+  waves: "M2 7q5-4 10 0t10 0M2 12q5-4 10 0t10 0M2 17q5-4 10 0t10 0",
   sun: "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5",
   moon: "M21 14.2A9.4 9.4 0 0 1 9.8 3 9.3 9.3 0 1 0 21 14.2Z",
   terminal: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm2 5 3 3-3 3m6 0h4",

@@ -262,6 +262,11 @@ AI Studio 依次读取 `GOOGLE_AI_STUDIO_API_KEY`、`GEMINI_API_KEY`、`GOOGLE_A
 | 请求发出后中断 | 等待至少 5 分钟，最多自动补发 1 次，可能重复计费 |
 | 鉴权、余额或参数错误 | 通过「配置密钥」更新凭据、充值或修改参数。预检失败时可只重试原样本。更改环境中的地址和并发需重启 |
 | 截断或无效输出 | 核对样本。输出截断时在异常窗口调整上限，确认后重试。也可跳过并保留记录 |
+| 原生 Batch 部分失败 | 在「处理异常」、请求列表或单条详情选择「实时 API 重试」。核对条数和两种单价后确认。原 Batch 费用保留，重试单独计费，仍受模型和共享预算约束 |
+
+实时重试只处理所选范围内待处理的 Batch 请求。若任务已暂停，确认后只运行这些请求。远端提交状态未知时，先核对分片，避免重复计费。
+
+结束任务时，右键点击任务或模型，选择「标记为完成」。详情页的「更多操作」也可进入。运行中的任务需先暂停，等待在途请求和远端 Batch 结束。确认后，剩余请求标为跳过，已有结果、错误和账单保留。对 Task 操作会覆盖其中所有未完成的 Job。
 
 ### 并发与恢复
 
@@ -280,7 +285,7 @@ AI Studio 依次读取 `GOOGLE_AI_STUDIO_API_KEY`、`GEMINI_API_KEY`、`GOOGLE_A
 
 ## 通知与存储
 
-浏览器页面打开时，预检待确认、异常和预算暂停会触发站内提醒。可在「设置 → 运行与通知」主动授权后台通知，并单独启用完成提醒。系统通知只显示状态。浏览器需支持[通知接口](https://developer.mozilla.org/en-US/docs/Web/API/Notifications_API/Using_the_Notifications_API)。关闭页面后服务继续执行，页面通知停止。
+页面打开时，预检待确认、异常和预算暂停会触发站内提醒。在「设置 → 运行与通知」可开启后台通知和任务完成提醒。手动标记完成时，只有操作页面显示一次提示。系统通知只显示状态。浏览器需支持[通知接口](https://developer.mozilla.org/en-US/docs/Web/API/Notifications_API/Using_the_Notifications_API)。关闭页面后服务继续执行，页面通知停止。
 
 [存储管理](http://127.0.0.1:3210/#settings/storage)显示数据库、日志和可复用空间，可按任务估算大小排序。默认保留完整记录。「导出后清理」只影响新建的 Job。完成后，首次通过网页或 API 读取分析结果或完整记录即开始计时，默认 7 天，可设 1–365 天。传输开始后中断也会计时，重复导出不会延期。状态轮询、预览不计。请核对保存的文件，必要时选择「取消清理」。到期后服务会在空闲时清除明细，仅留摘要。
 
@@ -306,6 +311,8 @@ JSON 上限为 16 MiB。大文件用 `application/x-ndjson`，首行为任务头
 | 运行与预算 | 在 `/api/jobs/:id` 后加 `/pause`、`/continue`、`/resume` 或 `/budget`，使用 `POST` |
 | 趋势 | `GET /api/jobs/:id/trend` 返回毫秒间隔 `step` 和最多 36 组 `bins`。看板用 `GET /api/overview/trend?range=24h`，可选 `auto`、`1h`、`24h`、`7d` |
 | 完成任务 | `POST /api/jobs/:id/complete` 仅适用于已暂停且每条均成功或跳过的 Job |
+| 实时重试 | `POST /api/jobs/:id/retry-online`，传 `{"ids":[123]}` 或 `{"state":"held"}`（可加 `batch`）。核对范围及价格后，在原请求中加入返回的 `confirmation` 再提交 |
+| 标记为完成 | `POST /api/jobs/:id/mark-complete` 或 `POST /api/tasks/:id/mark-complete`，传 `{}` 预览。核对将跳过的条数后，传 `{"confirmation":"…"}` 确认 |
 | 导出 | `GET /api/jobs/:id/export` 下载完整记录，加 `?format=compact` 下载分析结果 |
 
 更多接口见 [Agent Skill](../skills/parallax/SKILL.md)、[任务路由](../src/http/routes.js)和[监控接口](../src/http/monitor.js)。

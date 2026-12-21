@@ -263,6 +263,11 @@ Open **待办** to review samples, adjust a budget or resolve failures. Press `�
 | Mid-flight interruption | Wait at least five minutes and retry at most once. The original request may have been billed |
 | Authentication, quota or parameter error | Update credentials in the console, replenish the account or change parameters. Retry the sample on its own. Restart after editing environment endpoints or concurrency |
 | Truncated or unusable response | Inspect samples. Raise the output limit and retry, or skip (跳过) without another model call |
+| Partial Batch failure | Choose **Retry via real-time API** (实时 API 重试) in the error dialog, request list or single request view. Review the count and both rates. Retries are billed separately under the existing Job and Task budgets |
+
+Only held Batch requests in the selected scope are retried. If the Job was paused, the rest of the queue stays paused. Resolve any uncertain remote submissions first to avoid duplicate charges.
+
+Right-click a Task or Job and choose **Mark complete** (标记为完成), also available under **More** on the details page. Pause active Jobs and wait for in-flight requests and remote batches to finish. Confirmation skips outstanding requests and keeps results, errors and charges. For a Task, this applies to all unfinished Jobs.
 
 ### Concurrency and recovery
 
@@ -281,7 +286,7 @@ Pause stops new dispatches. Before deletion, pause the job and let in-flight req
 
 ## Notifications and storage
 
-While the console is open, in-page notices link to review, errors and budget pauses. Enable [browser notifications](https://developer.mozilla.org/en-US/docs/Web/API/Notifications_API/Using_the_Notifications_API) and optionally completion alerts in **设置 → 运行与通知**. System banners only show the event. Closing the page stops notifications. The service keeps running.
+While the console is open, in-page notices link to review, errors and budget pauses. Enable [browser notifications](https://developer.mozilla.org/en-US/docs/Web/API/Notifications_API/Using_the_Notifications_API) and optionally completion alerts in **设置 → 运行与通知**. Marking a job or task complete shows one confirmation in the current tab. System banners only show the event. Closing the page stops notifications. The service keeps running.
 
 [Storage](http://127.0.0.1:3210/#settings/storage) shows database and log sizes, reusable pages and estimates by job. Full records are kept by default. Automatic cleanup applies to new jobs only. After completion the first read of either JSONL export (web or API) starts the timer, even if interrupted. The default is 7 days, adjustable from 1 to 365. Preview and status requests do not count. Repeat downloads do not extend the deadline. Verify the saved file and cancel cleanup if needed. The service retains a summary after idle cleanup.
 
@@ -307,6 +312,8 @@ JSON accepts up to 16 MiB. JSONL uses `application/x-ndjson` with a header follo
 | Execution and budget | `POST` to `/api/jobs/:id` with suffix `/pause`, `/continue`, `/resume` or `/budget` |
 | Trends | `GET /api/jobs/:id/trend` returns up to 36 `bins` with `step` in milliseconds. For the dashboard use `GET /api/overview/trend?range=24h` with `auto`, `1h`, `24h` or `7d` |
 | Finish | `POST /api/jobs/:id/complete` closes a paused job when every row has succeeded or been skipped |
+| Retry online | `POST /api/jobs/:id/retry-online` with `{"ids":[123]}` or `{"state":"held"}` and an optional `batch` filter. Review the scope and rates, then repeat the request with the returned `confirmation` field |
+| Mark complete | `POST /api/jobs/:id/mark-complete` or `POST /api/tasks/:id/mark-complete` with `{}` to preview. Check the skip count and send `{"confirmation":"…"}` to proceed |
 | Export | `GET /api/jobs/:id/export` downloads full records. Add `?format=compact` for analysis |
 
 See the [Agent Skill](../skills/parallax/SKILL.md), [job routes](../src/http/routes.js) and [monitoring endpoints](../src/http/monitor.js).

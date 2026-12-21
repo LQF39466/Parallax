@@ -649,12 +649,6 @@ main:has(> #overview:not([hidden]) > #dashboard:not([hidden])) .top {
     display: none;
   }
 }
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  #dashboard .instrument {
-    background: var(--surface);
-  }
-}
-
 .recent-head {
   display: flex;
   align-items: center;

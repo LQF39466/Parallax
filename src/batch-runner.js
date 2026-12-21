@@ -50,7 +50,8 @@ export class BatchRunner {
 
   dispatch(c, config) {
     if (this.active.has(c.id)) return;
-    if (!this.s.get("SELECT 1 FROM jobs WHERE id=? AND state IN ('running','preflight')", c.job)) return;
+    if (!this.s.get(`SELECT 1 FROM jobs WHERE id=? AND state IN ('running','preflight')
+        AND NOT EXISTS(SELECT 1 FROM online_retries WHERE job=jobs.id)`, c.job)) return;
     if (this.s.get("SELECT 1 FROM native_batches WHERE job=? AND phase='uncertain'", c.job)) {
       this.block(c.job, JSON.stringify({ kind: "uncertain", message: "请先核对 Batch 提交状态" }));
       return;
@@ -136,6 +137,7 @@ export class BatchRunner {
     if (!items.length || signal.aborted || this.scheduler.stopped ||
         pauseForBudget(s, c.job) ||
         !s.get(`SELECT 1 FROM jobs j JOIN configs c ON c.job=j.id WHERE j.state='running'
+          AND NOT EXISTS(SELECT 1 FROM online_retries WHERE job=j.id)
           AND c.id=? AND c.fingerprint=?`, c.id, c.fingerprint) ||
         items.some(i => !s.get(`SELECT 1 FROM items WHERE id=? AND config=? AND input=?
           AND state=?`, i.id, c.id, i.input, i.state))) return;
@@ -163,7 +165,8 @@ export class BatchRunner {
         // Uploading a file can take minutes. Check again before the paid
         // create call even if this shard already owns every queued row.
         if (signal.aborted || this.scheduler.stopped ||
-            !s.get("SELECT 1 FROM jobs WHERE id=? AND state='running'", c.job) ||
+            !s.get(`SELECT 1 FROM jobs WHERE id=? AND state='running'
+              AND NOT EXISTS(SELECT 1 FROM online_retries WHERE job=jobs.id)`, c.job) ||
             jobBudgetBlock(s, c.job)) throw postponed;
         // The proposed shard counts once, even when another shard of this
         // config is already being processed upstream. No await in this gap.

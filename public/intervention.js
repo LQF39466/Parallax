@@ -15,7 +15,7 @@ import {
   toast,
   refresh,
 } from "./ui.js";
-import { confirmChange } from "./authorize.js";
+import { confirmChange, retryOnline } from "./authorize.js";
 import { expectedScope, openConfigModal, openItem, retryNotice } from "./inspector.js";
 import { changeJob } from "./storage.js";
 import { editProvider } from "./settings.js";
@@ -40,6 +40,15 @@ export async function operate(action, { job, scope, rows = [], onApplied, active
   const batch = batches.length === 1 ? batches[0].batch : `${fmtN(batches.length)} 个批次`;
   const adjusted = maxOutputTokens && batches.length === 1;
   const config = adjusted ? { ...batches[0].config, maxOutputTokens } : batches[0].config;
+  if (action === "online") {
+    const native = batches.filter((b) => b.config.execution === "batch");
+    const eligible = selected ? count : native.reduce((n, b) => n + (b.counts.held || 0), 0);
+    return retryOnline(job, scope, eligible, {
+      active, onApplied, mixed: eligible !== count,
+      sample: picked?.length === 1 && picked[0].query_id,
+      patch: adjusted ? { maxOutputTokens } : undefined,
+    });
+  }
   if (action === "patch") {
     return openConfigModal({
       title: "修改配置",
@@ -230,6 +239,8 @@ export const intervene = guard(async (jobId, batch = "") => {
     }
   };
   const affected = batches.filter((b) => !batch || b.batch === batch);
+  const native = affected.filter((b) => b.config.execution === "batch");
+  const batchOnly = native.length > 0 && native.length === affected.length;
   const short = job.errorGroups
     .filter(
       (g) =>
@@ -242,7 +253,7 @@ export const intervene = guard(async (jobId, batch = "") => {
   const currentLimit = affected[0]?.config.maxOutputTokens;
   const reasons = summarize(job, batch);
   const primary = button(
-    runOne ? "重试单条" : job.state === "paused" ? "重新排队" : "重试",
+    runOne ? "重试单条" : job.state === "paused" ? "重新排队" : batchOnly ? "Batch 重试" : "重试",
     run("retry"),
     "btn primary",
     "refresh",
@@ -265,7 +276,7 @@ export const intervene = guard(async (jobId, batch = "") => {
                   : "重新排队"
               : changed
                 ? "调整并重试"
-                : "重试",
+                : batchOnly ? "Batch 重试" : "重试",
           );
         },
       },
@@ -345,6 +356,7 @@ export const intervene = guard(async (jobId, batch = "") => {
       { class: "modal-foot" },
       button("跳过", run("skip")),
       button("修改配置", run("patch"), "btn", "settings"),
+      native.length > 0 && button("实时 API 重试", run("online")),
       primary,
     ),
   );

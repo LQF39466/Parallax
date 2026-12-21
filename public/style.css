@@ -42,19 +42,24 @@
   );
   --track: color-mix(in srgb, var(--muted) 15%, transparent);
   --panel-ink: linear-gradient(
-    127deg,
-    light-dark(#ffffffdc, #253044df),
-    light-dark(#ffffff9e, #1a2331d4) 56%,
-    light-dark(#f3f8ffbc, #202c41c7)
+    135deg,
+    light-dark(#ffffffad, #34415b9e),
+    light-dark(#ffffff77, #1d283e99) 56%,
+    light-dark(#f1f7ff91, #29334a99)
   );
   --inset-ink: linear-gradient(
     127deg,
     color-mix(in srgb, var(--accent-soft) 75%, var(--surface)),
     var(--surface-2)
   );
-  --panel-edge: light-dark(#ffffffeb, #f3f8ff21);
+  --panel-edge: light-dark(#ffffffb5, #d5e5ff28);
   --panel-shadow:
-    inset 0 1px var(--rim), inset 0 -1px 1px #a4b9dd17, 0 0 0 0.5px #6c86b324, 0 8px 25px #1b345107;
+    inset 0 1px 1px var(--rim),
+    inset 1px 0 1px var(--rim),
+    inset 0 -1px 1px light-dark(#b5cef442, #cbddff10),
+    inset 0 0 22px light-dark(#ffffff54, #dcebff07),
+    0 1px 2px #19266410,
+    0 6px 30px light-dark(#28396e0f, #04091e30);
   --rail: calc(244px + 22 * var(--text-step));
   --gutter: clamp(28px, 4vw, 72px);
   --radius-sm: 11px;
@@ -71,7 +76,7 @@
   :root {
     --bg: light-dark(#f6f8fc, #10141d);
     --text: light-dark(#192337, #eff4fc);
-    --muted: light-dark(#667186, #a1aec2);
+    --muted: light-dark(#54627b, #b3c0d5);
     --idle: light-dark(#8491a7, #8f9bb1);
     --surface: light-dark(#fff, #1c222d);
     --surface-2: light-dark(#f2f5fa, #252d3c);
@@ -433,13 +438,30 @@ kbd {
   position: fixed;
   z-index: -1;
   inset: 0;
+  overflow: clip;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 62% 65% at 10% -25%, light-dark(#54c2ffad, #409be258), transparent 92%),
-    radial-gradient(ellipse 47% 55% at 92% -12%, light-dark(#94a7ffad, #4e78e862), transparent 87%),
-    radial-gradient(ellipse 35% 68% at 110% 72%, light-dark(#8adaff50, #3094c12e), transparent 92%),
-    radial-gradient(ellipse 40% 59% at -8% 57%, light-dark(#84c8ff65, #3484df41), transparent 90%),
-    radial-gradient(ellipse 49% 68% at 2% 111%, light-dark(#998effa6, #696ad161), transparent 93%);
+    radial-gradient(ellipse 62% 55% at 10% -20%, light-dark(#65cfff99, #3f93d85d), transparent),
+    radial-gradient(ellipse 48% 70% at 108% 80%, light-dark(#76ceff68, #3589cd52), transparent),
+    light-dark(#e8effb, #121726);
+}
+/* Each glow fades to zero inside its moving edges. The centre stays neutral. */
+.wallpaper::before,
+.wallpaper::after {
+  content: "";
+  position: absolute;
+  width: 84%;
+  height: 80%;
+}
+.wallpaper::before {
+  right: -20%;
+  top: -24%;
+  background: radial-gradient(ellipse 61% 75% at 63% 10%, light-dark(#9286ffaa, #6661ce80), transparent);
+}
+.wallpaper::after {
+  left: -24%;
+  bottom: -22%;
+  background: radial-gradient(ellipse 64% 70% at 31% 76%, light-dark(#a497ff91, #685ace72), transparent);
 }
 #sidebar {
   position: fixed;
@@ -783,6 +805,7 @@ main > * {
   color: var(--muted);
 }
 .ring {
+  --ring-width: 6px;
   position: absolute;
   width: 58px;
   height: 58px;
@@ -790,20 +813,24 @@ main > * {
   top: 50%;
   transform: translateY(-50%);
   border-radius: 50%;
-  background: conic-gradient(
-    var(--tone),
-    color-mix(in srgb, var(--tone) 73%, white) var(--pct),
-    var(--track) 0
-  );
   display: grid;
   place-items: center;
 }
 .ring:before {
   content: "";
   position: absolute;
-  inset: 6px;
-  border-radius: 50%;
-  background: var(--surface);
+  inset: 0;
+  border-radius: inherit;
+  background: conic-gradient(
+    var(--tone),
+    color-mix(in srgb, var(--tone) 73%, white) var(--pct),
+    var(--track) 0
+  );
+  mask: radial-gradient(
+    closest-side,
+    transparent calc(100% - var(--ring-width)),
+    #000 calc(100% - var(--ring-width) + 0.7px)
+  );
 }
 .ring svg {
   position: relative;
@@ -842,7 +869,7 @@ main > * {
 }
 .job:hover,
 .requests tbody tr:hover {
-  background: color-mix(in srgb, var(--accent-soft) 38%, var(--surface));
+  background: color-mix(in srgb, var(--run) 7%, transparent);
 }
 .job + .job,
 .model-row + .model-row {
@@ -966,7 +993,6 @@ main > * {
   gap: 12px;
   align-items: center;
   min-height: 60px;
-  background: var(--surface);
   padding: 12px 20px;
   font-size: var(--type-label);
 }
@@ -1483,15 +1509,19 @@ textarea:read-only {
   z-index: 8;
 }
 .toast {
+  justify-self: end;
   padding: 10px 16px;
   border-radius: 16px;
-  background: var(--text);
-  color: var(--bg);
+  background: var(--surface);
+  color: var(--text);
   box-shadow: var(--shadow-lg);
   font-size: var(--type-label);
   max-width: min(360px, 90vw);
   animation: enter 0.2s ease;
   overflow-wrap: anywhere;
+}
+.toast.info {
+  border: 1px solid var(--panel-edge, var(--border));
 }
 .toast.error {
   color: #fff;
@@ -1517,13 +1547,11 @@ dialog > .toast {
     padding: 0 18px;
   }
   .ring {
+    --ring-width: 5px;
     height: 42px;
     width: 42px;
     right: 9%;
     top: 38%;
-  }
-  .ring:before {
-    inset: 5px;
   }
   .job {
     gap: 14px;
@@ -1687,13 +1715,11 @@ dialog > .toast {
     font-size: var(--type-meta);
   }
   .ring {
+    --ring-width: 4px;
     height: 33px;
     width: 33px;
     right: 12%;
     top: 44%;
-  }
-  .ring:before {
-    inset: 4px;
   }
   .chart {
     height: 26px;
@@ -1843,16 +1869,6 @@ dialog > .toast {
     scroll-behavior: auto !important;
     transition: none !important;
     animation: none !important;
-  }
-}
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .glass,
-  #sidebar {
-    background: var(--surface);
-    backdrop-filter: none;
-  }
-  .wallpaper {
-    display: none;
   }
 }
 #list-title span {

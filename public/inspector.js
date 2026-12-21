@@ -25,7 +25,7 @@ import {
   ACTION_LABELS,
 } from "./ui.js";
 import { chooseModel } from "./catalog.js";
-import { confirmChange, confirmSingle } from "./authorize.js";
+import { confirmChange, confirmSingle, retryOnline } from "./authorize.js";
 
 const pretty = (data) => JSON.stringify(data, null, 2);
 const textOf = (data) => (typeof data === "string" ? data : pretty(data));
@@ -734,6 +734,7 @@ export async function openItem(id, direction = 0, source = { job: state.summary,
   dialog.querySelector(".request-actions").hidden = !editable && !runnable;
   $("run-item").hidden = !runnable;
   $("retry").hidden = !editable;
+  $("retry-online").hidden = item.state !== "held" || item.configBody.execution !== "batch";
   $("skip").hidden = !editable || item.state === "skipped";
   const paused = j.state === "paused";
   $("retry").replaceChildren(icon(paused ? "check" : "refresh"), paused ? "保存并排队" : "保存并重试");
@@ -789,8 +790,9 @@ $("run-item").onclick = guard(async () => {
   refresh();
 });
 
-$("retry").onclick = guard(async () => {
+async function retryItem(online) {
   const item = state.current;
+  const source = itemSource;
   const input = JSON.parse(item.input);
   const patch = {};
   let config;
@@ -807,8 +809,20 @@ $("retry").onclick = guard(async () => {
   } else if ($("prompt").value !== (input.prompt ?? "")) {
     patch.prompt = $("prompt").value;
   }
+  if (online) {
+    return retryOnline(source.job, { ids: [item.id] }, 1, {
+      patch, sample: item.query_id,
+      active: () => dialog.open && state.current === item && (!source.active || source.active()),
+      onApplied() {
+        if (state.current === item) dialog.close();
+        source.onApplied?.();
+      },
+    });
+  }
   await actOnItem(item, "retry", patch);
-});
+}
+$("retry").onclick = guard(() => retryItem(false));
+$("retry-online").onclick = guard(() => retryItem(true));
 
 $("skip").onclick = guard(() => actOnItem(state.current, "skip"));
 
@@ -837,6 +851,7 @@ async function actOnItem(item, action, patch) {
       job: source.job,
       config,
       scope: "样本 ID · " + item.query_id,
+      fromBatch: retry && item.configBody.execution === "batch",
       note: notice,
       action: verb,
     }))
@@ -888,7 +903,8 @@ export function openConfigModal({
   if (!actual || (count != null && count !== actual)) throw Error("操作范围已变化，请重新选择。");
   count = actual;
   const queued = scope.state || scope.ids ? 0 : targets.reduce((n, b) => n + (b.counts.queued || 0), 0);
-  configSource = { job, count, scope, scopeText, onApplied, queued };
+  const fromBatch = targets.some((b) => b.config.execution === "batch");
+  configSource = { job, count, scope, scopeText, onApplied, queued, fromBatch };
   $("cfg-modal-title").textContent = title;
   $("cfg-scope-banner").textContent = $("cfg-scope-banner").title = scopeText;
   batchEditor.load(config, { editable: true, restriction: modelRestriction(job, count) });
@@ -923,6 +939,7 @@ $("cfg-submit").onclick = guard(async () => {
       job,
       config,
       scope: scopeText,
+      fromBatch: source.fromBatch,
       note: notice,
       action: verb,
     }))

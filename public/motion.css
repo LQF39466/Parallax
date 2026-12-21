@@ -1,4 +1,4 @@
-/* Limit backdrop sampling to navigation and floating control groups. */
+/* Navigation, cards and controls share the same light source. */
 :root {
   --spring: cubic-bezier(0.19, 1.24, 0.28, 1);
   --lg-filter: none;
@@ -31,9 +31,9 @@
     inset 0 1px 1px var(--rim);
 }
 #sidebar {
-  --lg-blur: 18px;
-  --lg-saturate: 165%;
-  --lg-opacity: 0.16;
+  --lg-blur: 26px;
+  --lg-saturate: 137%;
+  --lg-opacity: 0.29;
   background: linear-gradient(
     130deg,
     light-dark(#ffffff78, #37445e60),
@@ -339,23 +339,6 @@ dialog[open] {
     padding-inline: 9px;
   }
 }
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
-  .liquid-glass,
-  #sidebar,
-  .glass,
-  .search {
-    background: var(--surface);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-  .liquid-glass:before,
-  .liquid-glass:after {
-    display: none;
-  }
-  dialog::backdrop {
-    backdrop-filter: none;
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   .btn:active,
   .nav:active,
@@ -367,16 +350,49 @@ dialog[open] {
   }
 }
 
-@media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
-  /* Static color layering keeps table updates out of a full-page blur. */
+/* Move the two painted gradients independently. The light stays near the
+   corners, and charts, text and the glass itself never animate with it. */
+@media (prefers-reduced-motion: no-preference) {
+  .wallpaper::before {
+    animation: drift-top 46s ease-in-out -4s infinite;
+  }
+  .wallpaper::after {
+    animation: drift-bottom 58s ease-in-out -5s infinite;
+  }
+  :root[data-wallpaper="still"] .wallpaper::before,
+  :root[data-wallpaper="still"] .wallpaper::after {
+    animation-play-state: paused;
+  }
+}
+@keyframes drift-top {
+  0%, 100% { transform: translate(0, 0); }
+  36% { transform: translate(-20%, 15%); }
+  71% { transform: translate(6%, 23%); }
+}
+@keyframes drift-bottom {
+  0%, 100% { transform: translate(0, 0); }
+  33% { transform: translate(9%, -21%); }
+  68% { transform: translate(25%, 4%); }
+}
+
+@supports (color: light-dark(white, black)) and ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  /* Sample once per card. Rows and inset controls use the parent tint. */
   .surface,
   .stats {
+    --border: light-dark(#415f871f, #c7d9ff22);
+    --panel-filter: blur(18px) saturate(134%);
     background: var(--panel-ink);
     border-color: var(--panel-edge);
     box-shadow: var(--panel-shadow);
+    -webkit-backdrop-filter: var(--panel-filter);
+    backdrop-filter: var(--panel-filter);
   }
-  .channel-list .channel {
-    background: none;
+  /* Large lists and scrollable tables share the tint without a live blur. */
+  #list,
+  #models,
+  .table-wrap,
+  .catalog-content {
+    --panel-filter: none;
   }
   #job-tools,
   .glass {
@@ -390,10 +406,15 @@ dialog[open] {
       0 2px 6px #30498d10;
   }
   .segmented {
-    background: light-dark(#8598c71c, #bacaeb1a);
+    background: light-dark(#4961a41a, #a6c8fe1b);
   }
-  dialog {
-    background: var(--panel-ink), color-mix(in srgb, var(--surface) 62%, transparent);
+  .segmented button[aria-pressed="true"]:before {
+    background: linear-gradient(144deg, light-dark(#fffffff5, #465573), light-dark(#ffffffb8, #242e42));
+  }
+  dialog,
+  .toast.info {
+    background: var(--panel-ink), color-mix(in srgb, var(--surface) 76%, transparent);
+    -webkit-backdrop-filter: saturate(155%) blur(24px);
     backdrop-filter: saturate(155%) blur(24px);
     box-shadow:
       inset 0 1px 1px var(--rim),
@@ -484,10 +505,33 @@ dialog[open] {
 .tag {
   background-image: linear-gradient(143deg, light-dark(#ffffff4d, #ffffff0c), transparent 72%);
 }
-@media (prefers-contrast: more) {
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .wallpaper,
+  .liquid-glass:before,
+  .liquid-glass:after {
+    display: none;
+  }
+  #sidebar,
+  #job-tools,
+  .liquid-glass,
+  .glass,
+  .search,
+  dialog,
+  .toast.info,
+  .segmented button[aria-pressed="true"]:before,
   .surface,
   .stats {
     background: var(--surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .surface,
+  .stats {
+    --border: inherit;
     border-color: var(--border-strong);
+    box-shadow: none;
+  }
+  dialog::backdrop {
+    backdrop-filter: none;
   }
 }

@@ -1,5 +1,6 @@
 import { confirmJob, confirmSingle, reviewBudgetRisk, budgetRiskBanner } from "./authorize.js";
 import { openFinder, syncFinder } from "./finder.js";
+import { bindTaskMenu, canPause, completionOption } from "./task-menu.js";
 import { arrange } from "./motion.js";
 import {
   taskLink,
@@ -128,7 +129,7 @@ function nav() {
     state.jobId,
     state.taskId,
     inSettings,
-    jobs.map((j) => [j.id, railTone(j), j.counts, j.name]),
+    jobs.map((j) => [j.id, railTone(j), j.counts, j.name, j.children?.some(canPause) ?? canPause(j)]),
   ]);
   if (lastSide === key) return;
   lastSide = key;
@@ -163,6 +164,7 @@ function nav() {
       );
     row.title = `${j.name} · ${fmtN(done(j.counts))} / ${fmtN(sum(j.counts))} · ${problem ? "待处理" : label(tone)}`;
     row.setAttribute("aria-label", row.title);
+    bindTaskMenu(row, j);
     if (row.children[1].textContent !== j.name) row.children[1].textContent = j.name;
     row.dataset.s = tone;
     if (j.id === state.jobId || j.id === state.taskId) row.setAttribute("aria-current", "page");
@@ -367,6 +369,7 @@ function renderList() {
           icon("right"),
         );
       const [title, status, progress, amount] = row.children;
+      bindTaskMenu(row, j);
       row.dataset.problem = attention(j);
       const provider = (j.providers || []).map(providerName).join(" / ");
       const models = [!j.taskId && j.models.join(" / "), provider].filter(Boolean).join(" · ");
@@ -665,7 +668,7 @@ async function renderSample(j) {
   if (lastSample === key) return;
   lastSample = key;
   if (!key || sampling(j)) return box.replaceChildren();
-  if (!box.childElementCount) box.replaceChildren(h("div", { class: "sample-slot", "aria-busy": "true" }));
+  if (!box.childElementCount) box.replaceChildren(h("div", { class: "surface sample-slot", "aria-busy": "true" }));
   const item = await api("/api/items/" + j.single.item);
   if (key !== lastSample) return;
   if (item.state === "queued") return box.replaceChildren();
@@ -872,7 +875,9 @@ function openView() {
   window.scrollTo(0, 0);
   if (data) nav();
   if (inSettings) {
-    settingsPage(route.split("/")[1], new URLSearchParams(query), { setTheme, allDays, setDays, guide });
+    settingsPage(route.split("/")[1], new URLSearchParams(query), {
+      setTheme, setWallpaper, allDays, setDays, guide,
+    });
     return;
   }
   if (!id) {
@@ -1040,6 +1045,7 @@ $("resume").onclick = guard(async () => {
   const j = state.summary;
   if (settled(j)) {
     await post(path(j.id) + "/complete");
+    toast("已标记为完成");
     refresh();
     return;
   }
@@ -1089,19 +1095,14 @@ function showExport(j) {
 }
 $("more").onclick = () => {
   const j = state.summary;
+  const key = j.submission_key || j.taskKey;
   const remove = button("删除任务", () => removeJob(j), "option bad", "trash");
   remove.disabled = !j.canDelete;
   remove.title = j.blocked || "";
   sheet(
     "任务操作",
     h("small", {}, "创建于 " + fmtTime(j.created)),
-    (j.submission_key || j.taskKey) &&
-      button(
-        "复制提交键 · " + (j.submission_key || j.taskKey),
-        () => copyText(j.submission_key || j.taskKey),
-        "option",
-        "copy",
-      ),
+    ...(key ? [button("复制提交键 · " + key, () => copyText(key), "option", "copy")] : []),
     button("复制任务链接", () => copyText(location.href), "option", "copy"),
     button(
       "价格与预算",
@@ -1112,10 +1113,18 @@ $("more").onclick = () => {
       "option",
       "cost",
     ),
+    ...(j.state === "completed" ? [] : [completionOption(j, $("sheet"))]),
     remove,
   );
 };
 const themes = { auto: ["跟随系统", "theme"], light: ["浅色", "sun"], dark: ["深色", "moon"] };
+function setWallpaper(mode) {
+  const value = mode === "still" ? "still" : "auto";
+  document.documentElement.dataset.wallpaper = value;
+  try {
+    localStorage.setItem("parallax-wallpaper", value);
+  } catch {}
+}
 function setTheme(mode) {
   if (!Object.hasOwn(themes, mode)) mode = "auto";
   const [title, name] = themes[mode];
@@ -1132,6 +1141,7 @@ function setTheme(mode) {
 $("theme").onclick = () =>
   setTheme({ auto: "light", light: "dark", dark: "auto" }[document.documentElement.dataset.theme]);
 try {
+  setWallpaper(localStorage.getItem("parallax-wallpaper"));
   setTheme(localStorage.getItem("llm-jobs-theme"));
   setDays(localStorage.getItem("llm-jobs-all") === "true", true);
 } catch {

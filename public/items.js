@@ -284,6 +284,13 @@ function updateBulk() {
   $("bulk").dataset.selected = String(!filtered() && !!n);
   const disabled = pending || !(filtered() ? canFilter : n);
   $("bulk-retry").disabled = $("bulk-patch").disabled = disabled;
+  const native = new Set(state.summary.batches
+    .filter((b) => b.config.execution === "batch" && b.counts.held)
+    .map((b) => b.batch));
+  $("bulk-online").hidden = filtered()
+    ? target !== "held" || !(state.batchFilter ? native.has(state.batchFilter) : native.size)
+    : !n || !state.rows.every((r) => !state.chosen.has(r.id) || (r.state === "held" && native.has(r.batch)));
+  $("bulk-online").disabled = disabled;
   $("bulk-skip").disabled =
     disabled ||
     (filtered()
@@ -302,7 +309,7 @@ $("select-page").onchange = () => {
 };
 $("bulk-scope").onchange = updateBulk;
 
-for (const action of ["retry", "skip", "patch"]) {
+for (const action of ["retry", "online", "skip", "patch"]) {
   $("bulk-" + action).onclick = guard(async () => {
     if (state.bulkBusy || $("bulk-" + action).disabled) return;
     const job = state.summary,

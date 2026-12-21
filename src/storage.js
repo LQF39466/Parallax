@@ -121,6 +121,62 @@ export function storageActions(w, job, counts = job.counts) {
   return { canClear: !blocked && completed(job, counts), canDelete: !blocked, blocked };
 }
 
+// A manual close may skip requests. Keep it separate from the scheduler's
+// drained-job transition and bind approval to every sibling in the preview.
+export function markComplete(w, scope, id, { confirmation }) {
+  const s = w.s;
+  return s.tx(() => {
+    const isTask = scope === "tasks";
+    const target = isTask ? s.get("SELECT name FROM tasks WHERE id=?", id) : s.job(id);
+    if (!target) throw Object.assign(Error("任务不存在"), { status: 404 });
+    const members = isTask
+      ? s.all("SELECT job FROM task_jobs WHERE task=? ORDER BY job", id).map((row) => s.job(row.job))
+      : [target];
+    const plan = { name: target.name, jobs: 0, skipped: 0, succeeded: 0, held: 0 };
+    const pending = [];
+    const signature = createHash("sha256").update(JSON.stringify([scope, id, target.name]));
+    for (const job of members) {
+      const counts = jobCounts(s, job);
+      signature.update(JSON.stringify([job.id, job.state, counts, lastAction(s, job.id)]));
+      plan.succeeded += counts.succeeded || 0;
+      // Previously completed siblings retain their export and cleanup dates.
+      if (job.state === "completed") continue;
+      const reason = blockReason(w, job, counts);
+      if (reason) throw Error(isTask ? job.name + " · " + reason : reason);
+      if (!["paused", "preflight_blocked", "needs_attention", "failed"].includes(job.state))
+        throw Error("请先暂停任务");
+      s.requireDetails(job.id);
+      const skipped = (counts.queued || 0) + (counts.waiting || 0) + (counts.held || 0);
+      if (skipped + (counts.succeeded || 0) + (counts.skipped || 0) !== total(counts))
+        throw Error("存在无法跳过的请求");
+      plan.jobs++;
+      plan.skipped += skipped;
+      plan.held += counts.held || 0;
+      pending.push({ job, counts });
+    }
+    if (!pending.length) throw Error("任务已完成");
+    const token = signature.digest("hex");
+    if (confirmation === undefined) return { ...plan, confirmation: token };
+    if (confirmation !== token) throw Error("任务已变化，请重新确认");
+
+    const now = w.clock();
+    for (const { job, counts } of pending) {
+      // Keep attempt history, errors, results and both levels of charges.
+      s.run("UPDATE items SET state='skipped',next=0 WHERE job=? AND state IN ('queued','waiting','held')", job.id);
+      s.run("DELETE FROM single_runs WHERE job=?", job.id);
+      s.run("UPDATE jobs SET state='completed',error=NULL WHERE id=?", job.id);
+      // Inserting the action also revokes any outstanding budget exception.
+      s.run(
+        "INSERT INTO actions(job,time,action,detail) VALUES(?,?,'mark_complete',?)",
+        job.id,
+        now,
+        JSON.stringify({ state: job.state, counts, error: job.error }),
+      );
+    }
+    return { ok: true, ...plan };
+  });
+}
+
 export function clearDetails(w, id, expected = {}) {
   const s = w.s;
   s.tx(() => {
